@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"dew/internal/appscan"
@@ -48,13 +49,26 @@ func (p *BrewProvider) Check(ctx context.Context, opts Options) (res Result) {
 	runOpts := execx.Options{Env: brewEnv, Timeout: resolveTimeout(p.Timeout, 20*time.Second)}
 	run := resolveRunner(p.RunFunc)
 
-	infoOut, infoErr := run(ctx, runOpts, "brew", "info", "--json=v2", "--installed")
+	var (
+		infoOut, outdatedOut execx.Result
+		infoErr, outdatedErr error
+		wg                   sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		infoOut, infoErr = run(ctx, runOpts, "brew", "info", "--json=v2", "--installed")
+	}()
+	go func() {
+		defer wg.Done()
+		outdatedOut, outdatedErr = run(ctx, runOpts, "brew", "outdated", "--json=v2", "--greedy")
+	}()
+	wg.Wait()
+
 	if infoErr != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("brew info failed: %v", infoErr))
 		return res
 	}
-
-	outdatedOut, outdatedErr := run(ctx, runOpts, "brew", "outdated", "--json=v2", "--greedy")
 	if outdatedErr != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("brew outdated failed: %v", outdatedErr))
 	}

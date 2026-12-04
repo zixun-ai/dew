@@ -22,6 +22,7 @@ func TestETagCache304AndNoCache(t *testing.T) {
 	defer srv.Close()
 
 	c := New(t.TempDir(), 5*time.Second)
+	c.TTL = 0 // Force conditional ETag validation on every call.
 
 	// 1st request populates cache.
 	res1, err := c.Get(context.Background(), srv.URL, nil, false)
@@ -54,5 +55,28 @@ func TestETagCache304AndNoCache(t *testing.T) {
 	}
 	if hits != 3 {
 		t.Fatalf("expected 3 HTTP hits, got %d", hits)
+	}
+}
+
+func TestCacheFreshTTLSkipsNetworkAndNoCacheBypasses(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	c := New(t.TempDir(), 5*time.Second)
+	res1, err := c.Get(context.Background(), srv.URL, nil, false)
+	if err != nil || res1.FromCache || hits != 1 {
+		t.Fatalf("1st get: err=%v fromCache=%v hits=%d", err, res1.FromCache, hits)
+	}
+	res2, err := c.Get(context.Background(), srv.URL, nil, false)
+	if err != nil || !res2.FromCache || hits != 1 {
+		t.Fatalf("2nd get should hit local TTL cache with 0 network calls: err=%v fromCache=%v hits=%d", err, res2.FromCache, hits)
+	}
+	res3, err := c.Get(context.Background(), srv.URL, nil, true)
+	if err != nil || res3.FromCache || hits != 2 {
+		t.Fatalf("noCache must bypass TTL: err=%v fromCache=%v hits=%d", err, res3.FromCache, hits)
 	}
 }

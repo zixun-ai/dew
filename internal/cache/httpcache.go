@@ -20,6 +20,7 @@ import (
 
 const (
 	maxResponseBytes = 10 << 20
+	defaultCacheTTL  = 5 * time.Minute
 	userAgent        = "dew/0.1 (macOS; local-first update checker)"
 )
 
@@ -41,6 +42,7 @@ type FetchResult struct {
 type Client struct {
 	HTTP *http.Client
 	Dir  string
+	TTL  time.Duration // Freshness window before sending conditional ETag/Last-Modified validation; 0 disables TTL.
 }
 
 func DefaultDir() string {
@@ -58,6 +60,7 @@ func New(dir string, timeout time.Duration) *Client {
 	return &Client{
 		HTTP: &http.Client{Timeout: timeout, Transport: newHTTPTransport()},
 		Dir:  cmp.Or(dir, DefaultDir()),
+		TTL:  defaultCacheTTL,
 	}
 }
 
@@ -89,6 +92,9 @@ func (c *Client) Get(ctx context.Context, rawURL string, headers map[string]stri
 	var hasCached bool
 	if !noCache {
 		cached, hasCached = c.load(rawURL)
+		if hasCached && c.TTL > 0 && !cached.FetchedAt.IsZero() && time.Since(cached.FetchedAt) < c.TTL {
+			return FetchResult{Body: cached.Body, StatusCode: http.StatusOK, FromCache: true}, nil
+		}
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -131,11 +137,8 @@ func (c *Client) Get(ctx context.Context, rawURL string, headers map[string]stri
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if !noCache {
 			_ = c.save(rawURL, Entry{
-				URL:          rawURL,
-				ETag:         resp.Header.Get("ETag"),
-				LastModified: resp.Header.Get("Last-Modified"),
-				FetchedAt:    time.Now().UTC(),
-				Body:         body,
+				URL: rawURL, ETag: resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified"),
+				FetchedAt: time.Now().UTC(), Body: body,
 			})
 		}
 		return FetchResult{Body: body, StatusCode: resp.StatusCode, Header: resp.Header}, nil
@@ -151,11 +154,8 @@ func (c *Client) entryPath(rawURL string) string {
 
 func (c *Client) load(rawURL string) (Entry, bool) {
 	data, err := os.ReadFile(c.entryPath(rawURL))
-	if err != nil {
-		return Entry{}, false
-	}
 	var e Entry
-	if json.Unmarshal(data, &e) != nil || e.URL != rawURL {
+	if err != nil || json.Unmarshal(data, &e) != nil || e.URL != rawURL {
 		return Entry{}, false
 	}
 	return e, true
@@ -174,13 +174,13 @@ func (c *Client) save(rawURL string, e Entry) error {
 		return err
 	}
 	tmpName := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(tmpName)
-		return err
+	if _, err = tmp.Write(data); err == nil {
+		err = tmp.Close()
+	} else {
+		_ = tmp.Close()
 	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpName)
+	if err != nil {
+		_ = os.Remove(tmpName)
 		return err
 	}
 	return os.Rename(tmpName, c.entryPath(rawURL))

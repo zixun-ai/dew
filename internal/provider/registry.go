@@ -152,21 +152,28 @@ func (p *RegistryProvider) Check(ctx context.Context, opts Options) (res Result)
 		mu       sync.Mutex
 		items    = make([]model.Item, 0, len(foundCLIs)+len(foundApps)+len(catalogApps))
 		warnings []string
-		sem      = make(chan struct{}, 6)
+		sem      = make(chan struct{}, 12)
 	)
 
-	// Generic bundle-ID matching against local Homebrew payload (zero subprocesses, zero network).
+	// Generic bundle-ID matching against local Homebrew payload runs concurrently with HTTP checks.
 	if len(catalogApps) > 0 {
-		cat := p.loadCatalog()
-		if cat.Available {
-			for _, app := range catalogApps {
-				if cc, _, ok := cat.Resolve(app); ok {
-					if it, ok := buildCatalogAppItem(app, cc, opts.IncludePrerelease); ok {
-						items = append(items, it)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if cat := p.loadCatalog(); cat.Available {
+				var matched []model.Item
+				for _, app := range catalogApps {
+					if cc, _, ok := cat.Resolve(app); ok {
+						if it, ok := buildCatalogAppItem(app, cc, opts.IncludePrerelease); ok {
+							matched = append(matched, it)
+						}
 					}
 				}
+				mu.Lock()
+				items = append(items, matched...)
+				mu.Unlock()
 			}
-		}
+		}()
 	}
 
 	runTask := func(fn func() (model.Item, string)) {
@@ -282,7 +289,33 @@ func (p *RegistryProvider) checkOneCLI(ctx context.Context, rule RegistryRule, b
 	if rule.Upstream == "npm" && isNPMManagedBinary(resolvedBin, rule.Package) {
 		item.UpgradeMode, item.Note = model.UpgradeAuto, "npm global"
 	}
-	vRes, vErr := resolveRunner(p.RunFunc)(ctx, execx.Options{Timeout: 4 * time.Second}, binPath, rule.VersionArgs...)
+	// Run local --version probe and upstream HTTP fetch concurrently to hide slow Node CLI startup.
+	var (
+		vRes                        execx.Result
+		vErr, err                   error
+		latestVer, releaseURL, warn string
+		wg                          sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		vRes, vErr = resolveRunner(p.RunFunc)(ctx, execx.Options{Timeout: 4 * time.Second}, binPath, rule.VersionArgs...)
+	}()
+	go func() {
+		defer wg.Done()
+		reqCtx, cancel := context.WithTimeout(ctx, resolveTimeout(p.Timeout, 8*time.Second))
+		defer cancel()
+		switch rule.Upstream {
+		case "npm":
+			latestVer, releaseURL, err = p.fetchNPMLatest(reqCtx, rule.Package, opts.IncludePrerelease, opts.NoCache)
+		case "github_release":
+			latestVer, releaseURL, warn, err = p.fetchGitHubLatest(reqCtx, rule.Repo, "", opts.IncludePrerelease, opts.NoCache, ghToken, ghTokenSource)
+		default:
+			err = fmt.Errorf("unknown upstream %q", rule.Upstream)
+		}
+	}()
+	wg.Wait()
+
 	curVer := extractVersion(strings.TrimSpace(string(vRes.Stdout)+"\n"+string(vRes.Stderr)), rule.VersionRegex)
 	if curVer == "" {
 		item.Status, item.Error = model.StatusError, "could not parse version from CLI output"
@@ -292,19 +325,6 @@ func (p *RegistryProvider) checkOneCLI(ctx context.Context, rule RegistryRule, b
 		return item, ""
 	}
 	item.CurrentVersion = curVer
-
-	reqCtx, cancel := context.WithTimeout(ctx, resolveTimeout(p.Timeout, 8*time.Second))
-	defer cancel()
-	var latestVer, releaseURL, warn string
-	var err error
-	switch rule.Upstream {
-	case "npm":
-		latestVer, releaseURL, err = p.fetchNPMLatest(reqCtx, rule.Package, opts.IncludePrerelease, opts.NoCache)
-	case "github_release":
-		latestVer, releaseURL, warn, err = p.fetchGitHubLatest(reqCtx, rule.Repo, "", opts.IncludePrerelease, opts.NoCache, ghToken, ghTokenSource)
-	default:
-		err = fmt.Errorf("unknown upstream %q", rule.Upstream)
-	}
 	return finalizeRegistryItem(item, curVer, latestVer, releaseURL, err), warn
 }
 

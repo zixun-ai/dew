@@ -45,13 +45,13 @@ func Save(path string, cfg Config) error {
 		return err
 	}
 	tmpName := tmp.Name()
-	if _, err := tmp.WriteString(FormatTOML(cfg)); err != nil {
-		tmp.Close()
-		os.Remove(tmpName)
-		return err
+	if _, err = tmp.WriteString(FormatTOML(cfg)); err == nil {
+		err = tmp.Close()
+	} else {
+		_ = tmp.Close()
 	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpName)
+	if err != nil {
+		_ = os.Remove(tmpName)
 		return err
 	}
 	return os.Rename(tmpName, path)
@@ -69,16 +69,11 @@ func (c Config) PinnedSet() map[string]bool {
 
 func (c *Config) Pin(name string) bool {
 	clean := strings.TrimSpace(name)
-	if clean == "" {
-		return false
-	}
-	if slices.ContainsFunc(c.Pinned, func(s string) bool { return strings.EqualFold(s, clean) }) {
+	if clean == "" || slices.ContainsFunc(c.Pinned, func(s string) bool { return strings.EqualFold(s, clean) }) {
 		return false
 	}
 	c.Pinned = append(c.Pinned, clean)
-	slices.SortFunc(c.Pinned, func(a, b string) int {
-		return cmp.Compare(strings.ToLower(a), strings.ToLower(b))
-	})
+	slices.SortFunc(c.Pinned, func(a, b string) int { return cmp.Compare(strings.ToLower(a), strings.ToLower(b)) })
 	return true
 }
 
@@ -88,9 +83,7 @@ func (c *Config) Unpin(name string) bool {
 		return false
 	}
 	before := len(c.Pinned)
-	c.Pinned = slices.DeleteFunc(c.Pinned, func(s string) bool {
-		return strings.EqualFold(s, clean)
-	})
+	c.Pinned = slices.DeleteFunc(c.Pinned, func(s string) bool { return strings.EqualFold(s, clean) })
 	return len(c.Pinned) < before
 }
 
@@ -176,18 +169,11 @@ func ParseTOML(raw string) (Config, error) {
 }
 
 func stripTOMLComment(line string) string {
-	var inDouble, inSingle, escaped bool
-	for i := range len(line) {
-		ch := line[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if ch == '\\' && inDouble {
-			escaped = true
-			continue
-		}
-		switch {
+	var inDouble, inSingle bool
+	for i := 0; i < len(line); i++ {
+		switch ch := line[i]; {
+		case ch == '\\' && inDouble:
+			i++
 		case ch == '"' && !inSingle:
 			inDouble = !inDouble
 		case ch == '\'' && !inDouble:
@@ -205,10 +191,6 @@ func parseStringArray(raw string) ([]string, error) {
 		return nil, fmt.Errorf("invalid array syntax %q", raw)
 	}
 	inner := strings.TrimSpace(raw[open+1 : closeIdx])
-	if inner == "" {
-		return nil, nil
-	}
-
 	var out []string
 	for i := 0; i < len(inner); {
 		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t' || inner[i] == ',') {
@@ -223,37 +205,27 @@ func parseStringArray(raw string) ([]string, error) {
 		}
 		start := i
 		i++
-		escaped := false
-		for i < len(inner) {
-			if escaped {
-				escaped = false
-				i++
+		for i < len(inner) && inner[i] != quote {
+			if inner[i] == '\\' && quote == '"' && i+1 < len(inner) {
+				i += 2
 				continue
-			}
-			if inner[i] == '\\' && quote == '"' {
-				escaped = true
-				i++
-				continue
-			}
-			if inner[i] == quote {
-				break
 			}
 			i++
 		}
-		if i >= len(inner) || inner[i] != quote {
+		if i >= len(inner) {
 			return nil, fmt.Errorf("unterminated string in array")
 		}
 		token := inner[start : i+1]
 		i++
-		if quote == '"' {
-			val, err := strconv.Unquote(token)
-			if err != nil {
-				return nil, fmt.Errorf("invalid string %s: %w", token, err)
-			}
-			out = append(out, val)
-		} else {
+		if quote == '\'' {
 			out = append(out, token[1:len(token)-1])
+			continue
 		}
+		val, err := strconv.Unquote(token)
+		if err != nil {
+			return nil, fmt.Errorf("invalid string %s: %w", token, err)
+		}
+		out = append(out, val)
 	}
 	return out, nil
 }
