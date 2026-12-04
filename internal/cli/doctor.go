@@ -1,0 +1,323 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"dew/internal/appscan"
+	"dew/internal/cache"
+	"dew/internal/config"
+	"dew/internal/execx"
+	"dew/internal/model"
+	"dew/internal/provider"
+)
+
+type doctorReport struct {
+	BrewOK           bool
+	BrewVersion      string
+	MASOK            bool
+	MASVersion       string
+	NPMOK            bool
+	NPMVersion       string
+	GHOK             bool
+	GHTokenSource    string
+	GHTokenInvalid   bool
+	RateLimit        int
+	RateRemaining    int
+	RateResetAt      time.Time
+	RateErr          string
+	TotalApps        int
+	BrewCaskApps     int
+	SparkleApps      int
+	MASReceiptApps   int
+	PermErrorApps    []appscan.AppBundle
+	ParseErrorApps   []appscan.AppBundle
+	UnrecognizedApps []appscan.AppBundle
+	AppleBuiltinApps int
+	PinnedCount      int
+	CacheEntries     int
+	CacheBytes       int64
+}
+
+func runDoctor(ctx context.Context, configPath string, stdout, stderr io.Writer) int {
+	c := ansi{enabled: isTTY(stdout)}
+	rep := collectDoctor(ctx, configPath)
+	renderDoctor(stdout, rep, c)
+	return 0
+}
+
+func collectDoctor(ctx context.Context, configPath string) doctorReport {
+	var rep doctorReport
+
+	// 1. Check local CLI tools.
+	if _, ok := execx.LookPath("brew"); ok {
+		rep.BrewOK = true
+		if res, err := execx.Run(ctx, execx.Options{Timeout: 4 * time.Second}, "brew", "--version"); err == nil {
+			rep.BrewVersion = firstLine(string(res.Stdout))
+		}
+	}
+	if _, ok := execx.LookPath("mas"); ok {
+		rep.MASOK = true
+		if res, err := execx.Run(ctx, execx.Options{Timeout: 4 * time.Second}, "mas", "version"); err == nil {
+			rep.MASVersion = firstLine(string(res.Stdout))
+		}
+	}
+	if _, ok := execx.LookPath("npm"); ok {
+		rep.NPMOK = true
+		if res, err := execx.Run(ctx, execx.Options{Timeout: 4 * time.Second}, "npm", "--version"); err == nil {
+			rep.NPMVersion = "v" + firstLine(string(res.Stdout))
+		}
+	}
+	if _, ok := execx.LookPath("gh"); ok {
+		rep.GHOK = true
+	}
+
+	// 2. Check GitHub API rate limit & token health.
+	client := cache.New("", 8*time.Second)
+	token, tokSrc := provider.ResolveGitHubToken(ctx)
+	rep.GHTokenSource = tokSrc
+	checkGitHubRateLimit(ctx, client, token, &rep)
+
+	// 3. Scan /Applications and ~/Applications and classify coverage.
+	apps := appscan.Scan(appscan.DefaultDirs())
+	rep.TotalApps = len(apps)
+
+	brewBundleIDs := make(map[string]bool)
+	brewAppPaths := make(map[string]bool)
+	if rep.BrewOK {
+		bp := provider.NewBrewProvider()
+		bRes := bp.Check(ctx, provider.Options{Apps: apps})
+		for _, it := range bRes.Items {
+			if it.Source != model.SourceBrewCask {
+				continue
+			}
+			if it.BundleID != "" {
+				brewBundleIDs[strings.ToLower(it.BundleID)] = true
+			}
+			if it.AppPath != "" {
+				brewAppPaths[strings.ToLower(appscan.CanonicalPath(it.AppPath))] = true
+			}
+		}
+	}
+
+	for _, app := range apps {
+		if app.PermissionErr != "" {
+			rep.PermErrorApps = append(rep.PermErrorApps, app)
+		} else if app.ParseErr != "" {
+			rep.ParseErrorApps = append(rep.ParseErrorApps, app)
+		}
+
+		isMAS := app.HasMASReceipt
+		isBrew := (app.BundleID != "" && brewBundleIDs[strings.ToLower(app.BundleID)]) ||
+			brewAppPaths[strings.ToLower(app.CanonicalPath)]
+		isSparkle := app.SUFeedURL != ""
+
+		if isMAS {
+			rep.MASReceiptApps++
+		}
+		if isBrew {
+			rep.BrewCaskApps++
+		}
+		if isSparkle {
+			rep.SparkleApps++
+		}
+
+		if !isMAS && !isBrew && !isSparkle {
+			if strings.HasPrefix(strings.ToLower(app.BundleID), "com.apple.") {
+				rep.AppleBuiltinApps++
+				continue
+			}
+			rep.UnrecognizedApps = append(rep.UnrecognizedApps, app)
+		}
+	}
+
+	sort.Slice(rep.UnrecognizedApps, func(i, j int) bool {
+		return strings.ToLower(rep.UnrecognizedApps[i].Name) < strings.ToLower(rep.UnrecognizedApps[j].Name)
+	})
+
+	// 4. Config & cache status.
+	if cfg, err := config.Load(configPath); err == nil {
+		rep.PinnedCount = len(cfg.Pinned)
+	}
+	rep.CacheEntries, rep.CacheBytes = inspectCacheDir(cache.DefaultDir())
+
+	return rep
+}
+
+func checkGitHubRateLimit(ctx context.Context, client *cache.Client, token string, rep *doctorReport) {
+	headers := map[string]string{
+		"Accept": "application/vnd.github+json",
+	}
+	if token != "" {
+		headers["Authorization"] = "Bearer " + token
+	}
+
+	res, err := client.Get(ctx, "https://api.github.com/rate_limit", headers, true)
+	if err != nil && res.StatusCode == http.StatusUnauthorized && token != "" {
+		rep.GHTokenInvalid = true
+		delete(headers, "Authorization")
+		res, err = client.Get(ctx, "https://api.github.com/rate_limit", headers, true)
+	}
+	if err != nil {
+		rep.RateErr = err.Error()
+		return
+	}
+
+	var payload struct {
+		Resources struct {
+			Core struct {
+				Limit     int   `json:"limit"`
+				Remaining int   `json:"remaining"`
+				Reset     int64 `json:"reset"`
+			} `json:"core"`
+		} `json:"resources"`
+	}
+	if err := json.Unmarshal(res.Body, &payload); err != nil {
+		rep.RateErr = fmt.Sprintf("decode rate_limit: %v", err)
+		return
+	}
+	rep.RateLimit = payload.Resources.Core.Limit
+	rep.RateRemaining = payload.Resources.Core.Remaining
+	if payload.Resources.Core.Reset > 0 {
+		rep.RateResetAt = time.Unix(payload.Resources.Core.Reset, 0)
+	}
+}
+
+func renderDoctor(w io.Writer, r doctorReport, c ansi) {
+	okMark := c.green("✓")
+	warnMark := c.yellow("!")
+	errMark := c.red("✗")
+
+	fmt.Fprintln(w, c.bold("Dew Doctor"))
+
+	fmt.Fprintf(w, "\n%s\n", c.bold("Tools"))
+	if r.BrewOK {
+		fmt.Fprintf(w, "  %s brew       %s\n", okMark, r.BrewVersion)
+	} else {
+		fmt.Fprintf(w, "  %s brew       not found\n", warnMark)
+	}
+	if r.MASOK {
+		fmt.Fprintf(w, "  %s mas        %s\n", okMark, r.MASVersion)
+	} else {
+		hint := "not installed (install via 'brew install mas')"
+		if r.MASReceiptApps > 0 {
+			hint = fmt.Sprintf("not installed (%d App Store apps detected; run 'brew install mas')", r.MASReceiptApps)
+		}
+		fmt.Fprintf(w, "  %s mas        %s\n", warnMark, hint)
+	}
+	if r.NPMOK {
+		fmt.Fprintf(w, "  %s npm        %s\n", okMark, r.NPMVersion)
+	} else {
+		fmt.Fprintf(w, "  %s npm        not found (npm global CLI upgrades unavailable)\n", warnMark)
+	}
+
+	fmt.Fprintf(w, "\n%s\n", c.bold("GitHub API"))
+	switch {
+	case r.RateErr != "":
+		fmt.Fprintf(w, "  %s rate limit check failed: %s\n", errMark, r.RateErr)
+	case r.GHTokenInvalid:
+		fmt.Fprintf(w, "  %s token from %s is invalid (401); fell back to anonymous (%d/%d remaining)\n",
+			warnMark, r.GHTokenSource, r.RateRemaining, r.RateLimit)
+		fmt.Fprintf(w, "    %s\n", c.dim("Fix: run 'gh auth refresh' or export GITHUB_TOKEN=<pat>"))
+	case r.GHTokenSource != "":
+		fmt.Fprintf(w, "  %s authenticated via %s (%d/%d remaining, resets %s)\n",
+			okMark, r.GHTokenSource, r.RateRemaining, r.RateLimit, formatResetTime(r.RateResetAt))
+	default:
+		mark := okMark
+		if r.RateRemaining < 15 {
+			mark = warnMark
+		}
+		fmt.Fprintf(w, "  %s anonymous (%d/%d remaining, resets %s)\n",
+			mark, r.RateRemaining, r.RateLimit, formatResetTime(r.RateResetAt))
+		if r.GHOK {
+			fmt.Fprintf(w, "    %s\n", c.dim("Tip: run 'gh auth login' or set GITHUB_TOKEN to raise limit to 5000/hr"))
+		} else {
+			fmt.Fprintf(w, "    %s\n", c.dim("Tip: set GITHUB_TOKEN to raise limit to 5000/hr"))
+		}
+	}
+
+	fmt.Fprintf(w, "\n%s\n", c.bold("Applications Coverage"))
+	fmt.Fprintf(w, "  %s scanned %d bundles: %d brew-cask, %d sparkle, %d app-store, %d apple-builtin, %d unrecognized\n",
+		okMark, r.TotalApps, r.BrewCaskApps, r.SparkleApps, r.MASReceiptApps, r.AppleBuiltinApps, len(r.UnrecognizedApps))
+
+	if len(r.PermErrorApps) > 0 {
+		fmt.Fprintf(w, "  %s permission denied reading Info.plist (%d):\n", errMark, len(r.PermErrorApps))
+		for _, a := range r.PermErrorApps {
+			fmt.Fprintf(w, "    - %s (%s)\n", a.Path, a.PermissionErr)
+		}
+	} else {
+		fmt.Fprintf(w, "  %s no permission errors reading /Applications Info.plist\n", okMark)
+	}
+	if len(r.ParseErrorApps) > 0 {
+		fmt.Fprintf(w, "  %s unreadable/malformed Info.plist (%d):\n", warnMark, len(r.ParseErrorApps))
+		for _, a := range r.ParseErrorApps {
+			fmt.Fprintf(w, "    - %s (%s)\n", a.Path, a.ParseErr)
+		}
+	}
+	if len(r.UnrecognizedApps) > 0 {
+		fmt.Fprintf(w, "  %s unrecognized third-party apps (%d, no brew-cask / sparkle / App Store receipt):\n",
+			warnMark, len(r.UnrecognizedApps))
+		for _, a := range r.UnrecognizedApps {
+			ver := a.ShortVersion
+			if ver == "" {
+				ver = a.BuildVersion
+			}
+			fmt.Fprintf(w, "    - %s %s %s\n", a.Name, c.dim(ver), c.dim("("+a.BundleID+")"))
+		}
+	}
+
+	fmt.Fprintf(w, "\n%s\n", c.bold("Local State"))
+	fmt.Fprintf(w, "  %s config     %s (%d pinned)\n", okMark, config.DefaultPath(), r.PinnedCount)
+	fmt.Fprintf(w, "  %s http cache %s (%d entries, %s)\n", okMark, cache.DefaultDir(), r.CacheEntries, humanBytes(r.CacheBytes))
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
+		return strings.TrimSpace(s[:idx])
+	}
+	return s
+}
+
+func formatResetTime(t time.Time) string {
+	if t.IsZero() {
+		return "unknown"
+	}
+	return t.Local().Format("15:04:05")
+}
+
+func inspectCacheDir(dir string) (count int, totalBytes int64) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, 0
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		if fi, err := os.Stat(filepath.Join(dir, e.Name())); err == nil {
+			count++
+			totalBytes += fi.Size()
+		}
+	}
+	return count, totalBytes
+}
+
+func humanBytes(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}

@@ -1,0 +1,102 @@
+[
+  {
+    "id": "claude-code",
+    "name": "Claude Code",
+    "binary": "claude",
+    "version_args": ["--version"],
+    "version_regex": "([0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?)",
+    "upstream": "npm",
+    "package": "@anthropic-ai/claude-code",
+    "upgrade_hint": "claude update"
+  },
+  {
+    "id": "codex",
+    "name": "Codex CLI",
+    "binary": "codex",
+    "version_args": ["--version"],
+    "version_regex": "([0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?)",
+    "upstream": "npm",
+    "package": "@openai/codex",
+    "upgrade_hint": "npm install -g @openai/codex@latest"
+  },
+  {
+    "id": "opencode",
+    "name": "OpenCode",
+    "binary": "opencode",
+    "version_args": ["--version"],
+    "version_regex": "([0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?)",
+    "upstream": "npm",
+    "package": "opencode-ai",
+    "upgrade_hint": "npm install -g opencode-ai@latest"
+  },
+  {
+    "id": "gemini-cli",
+    "name": "Gemini CLI",
+    "binary": "gemini",
+    "version_args": ["--version"],
+    "version_regex": "([0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?)",
+    "upstream": "npm",
+    "package": "@google/gemini-cli",
+    "upgrade_hint": "npm install -g @google/gemini-cli@latest"
+  },
+  {
+    "id": "amp",
+    "name": "Amp CLI",
+    "binary": "amp",
+    "version_args": ["--version"],
+    "version_regex": "([0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?)",
+    "upstream": "npm",
+    "package": "@sourcegraph/amp",
+    "upgrade_hint": "npm install -g @sourcegraph/amp@latest"
+  },
+  {
+    "id": "qwen-code",
+    "name": "Qwen Code",
+    "binary": "qwen",
+    "version_args": ["--version"],
+    "version_regex": "([0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?)",
+    "upstream": "npm",
+    "package": "@qwen-code/qwen-code",
+    "upgrade_hint": "npm install -g @qwen-code/qwen-code@latest"
+  },
+  {
+    "id": "aider",
+    "name": "Aider",
+    "binary": "aider",
+    "version_args": ["--version"],
+    "version_regex": "([0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?)",
+    "upstream": "github_release",
+    "repo": "Aider-AI/aider",
+    "upgrade_hint": "aider --upgrade"
+  },
+  {
+    "id": "goose",
+    "name": "Goose",
+    "binary": "goose",
+    "version_args": ["--version"],
+    "version_regex": "([0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?)",
+    "upstream": "github_release",
+    "repo": "block/goose",
+    "upgrade_hint": "goose update"
+  },
+  {
+    "id": "ollama",
+    "name": "Ollama",
+    "binary": "ollama",
+    "version_args": ["--version"],
+    "version_regex": "([0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?)",
+    "upstream": "github_release",
+    "repo": "ollama/ollama",
+    "upgrade_hint": "https://github.com/ollama/ollama/releases"
+  },
+  {
+    "id": "gh",
+    "name": "GitHub CLI",
+    "binary": "gh",
+    "version_args": ["--version"],
+    "version_regex": "gh version ([0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?)",
+    "upstream": "github_release",
+    "repo": "cli/cli",
+    "upgrade_hint": "https://github.com/cli/cli/releases"
+  }
+]

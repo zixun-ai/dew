@@ -1,0 +1,10 @@
+# Compiled binary
+/dew
+
+# Test / coverage artifacts
+*.test
+*.out
+coverage.txt
+
+# macOS metadata
+.DS_Store

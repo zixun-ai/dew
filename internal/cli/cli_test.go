@@ -1,0 +1,134 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"dew/internal/model"
+	"dew/internal/provider"
+)
+
+type stubProvider struct {
+	src       model.Source
+	upgraded  []string
+	manualURL string
+}
+
+func (s *stubProvider) Name() model.Source { return s.src }
+func (s *stubProvider) Check(ctx context.Context, opts provider.Options) provider.Result {
+	return provider.Result{Source: s.src, Available: true}
+}
+func (s *stubProvider) Upgrade(ctx context.Context, item model.Item, dryRun bool) (model.UpgradeAction, error) {
+	if !dryRun {
+		s.upgraded = append(s.upgraded, item.ID)
+	}
+	return model.UpgradeAction{
+		ItemID:   item.ID,
+		Name:     item.Name,
+		Source:   item.Source,
+		Mode:     item.UpgradeMode,
+		DryRun:   dryRun,
+		Executed: !dryRun,
+		Message:  "ok",
+	}, nil
+}
+
+func TestPinUnpinCLI(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	var out, errBuf bytes.Buffer
+
+	if code := runPin([]string{"codexbar"}, cfgPath, &out, &errBuf); code != 0 {
+		t.Fatalf("pin exit %d: %s", code, errBuf.String())
+	}
+	out.Reset()
+	if code := runPin(nil, cfgPath, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "codexbar") {
+		t.Fatalf("pin list exit %d, out=%q", code, out.String())
+	}
+	out.Reset()
+	if code := runUnpin([]string{"codexbar"}, cfgPath, &out, &errBuf); code != 0 {
+		t.Fatalf("unpin exit %d: %s", code, errBuf.String())
+	}
+}
+
+func TestSelectUpgradeItemsAndDryRunSafety(t *testing.T) {
+	items := []model.Item{
+		{
+			ID: "brew-cask:codexbar", Name: "CodexBar", Source: model.SourceBrewCask,
+			PackageID: "codexbar", CurrentVersion: "0.71.1", LatestVersion: "0.85.0",
+			Status: model.StatusOutdated, UpgradeMode: model.UpgradeAuto,
+		},
+		{
+			ID: "sparkle:com.tw93.MoleApp", Name: "Mole", Source: model.SourceSparkle,
+			BundleID: "com.tw93.MoleApp", CurrentVersion: "1.12.1", LatestVersion: "1.22.0",
+			Status: model.StatusOutdated, UpgradeMode: model.UpgradeManual,
+			DownloadURL: "https://mole.fit/Mole-1.22.0.dmg",
+		},
+		{
+			ID: "brew-cask:calibre", Name: "calibre", Source: model.SourceBrewCask,
+			PackageID: "calibre", CurrentVersion: "9.12.0", LatestVersion: "9.19.0",
+			Status: model.StatusPinned, Pinned: true, UpgradeMode: model.UpgradeAuto,
+		},
+	}
+
+	sel, skipped, missing := selectUpgradeItems(items, []string{"codexbar", "Mole", "calibre", "nonexistent"}, false)
+	if len(sel) != 2 || len(skipped) != 1 || len(missing) != 1 {
+		t.Fatalf("sel=%d skipped=%d missing=%d", len(sel), len(skipped), len(missing))
+	}
+
+	brewStub := &stubProvider{src: model.SourceBrewCask}
+	sparkleStub := &stubProvider{src: model.SourceSparkle}
+	eng := &provider.Engine{Providers: []provider.Provider{brewStub, sparkleStub}}
+
+	var out, errBuf bytes.Buffer
+	// Dry run must NOT execute upgrades.
+	code := executeUpgradePlan(context.Background(), eng, sel, true, false, nil, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("dry-run exit %d", code)
+	}
+	if len(brewStub.upgraded) != 0 || len(sparkleStub.upgraded) != 0 {
+		t.Fatal("dry-run must not execute upgrades")
+	}
+	if !strings.Contains(out.String(), "never overwrites /Applications/*.app") {
+		t.Fatalf("expected safety note in plan output: %s", out.String())
+	}
+
+	// Confirmation declined ("n") must abort without executing.
+	out.Reset()
+	code = executeUpgradePlan(context.Background(), eng, sel, false, false, strings.NewReader("n\n"), &out, &errBuf)
+	if code != 0 || len(brewStub.upgraded) != 0 {
+		t.Fatalf("expected clean abort on 'n', code=%d upgraded=%v", code, brewStub.upgraded)
+	}
+
+	// --yes executes both actions via their respective providers.
+	out.Reset()
+	code = executeUpgradePlan(context.Background(), eng, sel, false, true, nil, &out, &errBuf)
+	if code != 0 || len(brewStub.upgraded) != 1 || len(sparkleStub.upgraded) != 1 {
+		t.Fatalf("expected --yes execution, code=%d brew=%v sparkle=%v", code, brewStub.upgraded, sparkleStub.upgraded)
+	}
+}
+
+func TestWriteTableANSIAlignment(t *testing.T) {
+	var buf bytes.Buffer
+	c := ansi{enabled: true}
+	writeTable(&buf, "  ", []string{"NAME", "VERSION"}, [][]string{
+		{"CodexBar", "0.71.1 → " + c.cyan("0.85.0")},
+		{"Dia", "1.59.0 → " + c.cyan("1.60.1")},
+	}, c)
+	lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 lines, got %d", len(lines))
+	}
+	// Strip ANSI and verify the VERSION column starts at the exact same offset on every row.
+	colPos := func(line, needle string) int {
+		return strings.Index(ansiRe.ReplaceAllString(line, ""), needle)
+	}
+	hPos := colPos(lines[0], "VERSION")
+	r1Pos := colPos(lines[1], "0.71.1")
+	r2Pos := colPos(lines[2], "1.59.0")
+	if hPos != r1Pos || r1Pos != r2Pos {
+		t.Fatalf("columns misaligned with ANSI: header=%d row1=%d row2=%d\n%s", hPos, r1Pos, r2Pos, buf.String())
+	}
+}

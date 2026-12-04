@@ -1,0 +1,42 @@
+# AGENTS.md — Dew
+
+Dew (`dew`) is a local-first, zero-telemetry macOS CLI software update manager written in pure Go (stdlib only, zero CGO, single binary, GPL-3.0).
+
+## Build & Test Commands
+
+```bash
+go build -o ./dew ./cmd/dew
+go test ./...
+go test -race ./...
+go vet ./...
+```
+
+Run against the local macOS machine (read-only):
+
+```bash
+./dew check
+./dew check --json
+./dew doctor
+```
+
+## Directory Boundaries
+
+- `cmd/dew/` — Thin CLI entry point (signal context + exit code only; no business logic).
+- `internal/cli/` — Subcommand routing (`check`, `up`, `pin`, `unpin`, `doctor`) and terminal/JSON formatting.
+- `internal/model/` — Canonical JSON-serializable domain structs (`CheckReport`, `Item`, `ProviderDiag`, `UpgradeAction`). Keep `--json` schema stable (`schema_version: 1`).
+- `internal/execx/` — Process-group isolated subprocess runner (`Setpgid: true`, `context.WithTimeout`, kills `-pgid` on cancel/timeout). ALL external commands (`brew`, `mas`, `gh`, `open`, `sw_vers`, CLI `--version` probes) MUST go through `execx`.
+- `internal/version/` — Mixed macOS version parsing and comparison (SemVer, `v` prefix, `short (build)`, date versions, prerelease precedence, Sparkle short+build comparison).
+- `internal/cache/` — Local HTTP ETag / Last-Modified cache under `~/Library/Caches/dew/http/`.
+- `internal/config/` — Read/write `~/.config/dew/config.toml` (pinned software names/IDs).
+- `internal/appscan/` — Single-pass `/Applications` and `~/Applications` scanner with pure-Go binary (`bplist00`) + XML `Info.plist` decoder and `_MASReceipt` detection.
+- `internal/provider/` — `Provider` interface, concurrent `Engine`, cross-source deduplication, and concrete providers (`brew`, `sparkle`, `mas`, `registry` + embedded `rules.json`).
+- `internal/testdata/` — Static fixture files for Brew JSON, Sparkle XML, and deduplication unit tests.
+
+## Core Invariants & Prohibitions
+
+1. **Zero telemetry**: Never add analytics, crash reporting, or third-party endpoints. Network requests are strictly limited to each app's `SUFeedURL`, GitHub API, npm registry, and local package managers.
+2. **No orphan processes**: Never call `os/exec.Command` directly in providers or CLI; always use `internal/execx` with an explicit timeout context.
+3. **Read-only `dew check`**: `dew check` must never mutate installed software or run `brew update` (always pass `HOMEBREW_NO_AUTO_UPDATE=1` and `HOMEBREW_NO_ENV_HINTS=1`).
+4. **Safe upgrade boundary (v0.1)**: Only auto-upgrade managed packages (`brew`, `mas`, explicit npm global packages). NEVER `rm -rf` or overwrite `/Applications/*.app` for Sparkle / GitHub Releases apps; v0.1 may only display download/checksum info or open the official URL.
+5. **Cross-source deduplication**: Never emit duplicate items for the same app across `mas`, `brew-cask`, `sparkle`, or `registry`. Authority order: `mas` > `brew-cask`/`brew-formula` > `sparkle` > `registry`.
+6. **Zero external dependencies / minimal footprint**: Prefer Go standard library; keep v0.1 concise (2,500–4,500 LOC) with no SQLite, SwiftUI, self-update, cloud sync, i18n, or Electron.

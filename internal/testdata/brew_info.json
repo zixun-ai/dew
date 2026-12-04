@@ -1,0 +1,52 @@
+{
+  "formulae": [
+    {
+      "name": "ripgrep",
+      "full_name": "ripgrep",
+      "versions": { "stable": "14.1.1" },
+      "installed": [{ "version": "14.1.0", "installed_on_request": true }],
+      "pinned": false,
+      "outdated": true
+    },
+    {
+      "name": "abseil",
+      "full_name": "abseil",
+      "versions": { "stable": "20260817.0" },
+      "installed": [{ "version": "20260107.1", "installed_on_request": false }],
+      "pinned": false,
+      "outdated": true
+    },
+    {
+      "name": "jq",
+      "full_name": "jq",
+      "versions": { "stable": "1.7.1" },
+      "installed": [{ "version": "1.7.1", "installed_on_request": true }],
+      "pinned": true,
+      "outdated": false
+    }
+  ],
+  "casks": [
+    {
+      "token": "codexbar",
+      "name": ["CodexBar"],
+      "version": "0.85.0",
+      "installed": "0.71.1",
+      "outdated": false,
+      "auto_updates": true,
+      "artifacts": [
+        { "app": ["CodexBar.app"], "target": "/Applications/CodexBar.app" }
+      ]
+    },
+    {
+      "token": "calibre",
+      "name": ["calibre"],
+      "version": "9.19.0",
+      "installed": "9.12.0",
+      "outdated": true,
+      "auto_updates": null,
+      "artifacts": [
+        { "app": ["calibre.app"], "target": "/Applications/calibre.app" }
+      ]
+    }
+  ]
+}

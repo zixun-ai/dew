@@ -1,0 +1,97 @@
+package version
+
+import "testing"
+
+func TestCompare(t *testing.T) {
+	tests := []struct {
+		name string
+		a, b string
+		want int
+	}{
+		{"semver equal", "1.2.3", "1.2.3", 0},
+		{"semver trailing zero", "1.2", "1.2.0", 0},
+		{"semver patch bump", "1.2.3", "1.2.10", -1},
+		{"v prefix stripped", "v1.4.6", "1.4.8", -1},
+		{"V prefix equal", "V2.0.0", "2.0", 0},
+		{"composite build bump", "1.2.3 (456)", "1.2.3 (457)", -1},
+		{"composite short beats build", "1.2.3 (999)", "1.2.4 (10)", -1},
+		{"date dot version", "20260107.1", "20260817.0", -1},
+		{"date dash version", "2026-05-14", "2026-11-05", -1},
+		{"prerelease less than release", "2.0.0-beta.1", "2.0.0", -1},
+		{"alpha less than beta", "2.0.0-alpha.5", "2.0.0-beta.1", -1},
+		{"beta less than rc", "2.0.0-beta.2", "2.0.0-rc.1", -1},
+		{"rc number ordering", "2.0.0-rc.2", "2.0.0-rc.10", -1},
+		{"compact prerelease", "1.0.0b1", "1.0.0rc1", -1},
+		{"compact prerelease vs release", "1.0.0rc1", "1.0.0", -1},
+		{"four segment apple build", "7043.0.93", "7043.1.2", -1},
+		{"current newer than candidate", "4.4.0", "4.3.3", 1},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Compare(tc.a, tc.b); got != tc.want {
+				t.Fatalf("Compare(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsPrerelease(t *testing.T) {
+	tests := []struct {
+		v    string
+		want bool
+	}{
+		{"1.2.3", false},
+		{"2026-05-14", false},
+		{"20260107.1", false},
+		{"1.2.3-beta.1", true},
+		{"1.2.3-rc1", true},
+		{"1.2.3b2", true},
+		{"1.0.0-preview.4", true},
+		{"0.40.0-nightly.20260501", true},
+	}
+	for _, tc := range tests {
+		if got := IsPrerelease(tc.v); got != tc.want {
+			t.Errorf("IsPrerelease(%q) = %v, want %v", tc.v, got, tc.want)
+		}
+	}
+}
+
+func TestCompareSparkle(t *testing.T) {
+	tests := []struct {
+		name                             string
+		curShort, curBuild, newS, newB   string
+		want                             int
+	}{
+		{"same short same build", "4.4.0", "7152", "4.4.0", "7152", 0},
+		{"same short newer build", "1.0.0", "2256", "1.0.0", "2300", -1},
+		{"newer short", "0.71.1", "163", "0.85.0", "190", -1},
+		{"git hash build ignored when short matches", "1.5.0", "a1b2c3d", "1.5.0", "f9e8d7c", 0},
+		{"build only feed", "", "163", "", "170", -1},
+		{"installed newer", "4.4.0", "7152", "4.3.3", "7123", 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := CompareSparkle(tc.curShort, tc.curBuild, tc.newS, tc.newB)
+			if got != tc.want {
+				t.Fatalf("CompareSparkle(%q,%q -> %q,%q) = %d, want %d",
+					tc.curShort, tc.curBuild, tc.newS, tc.newB, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMeetsMinOS(t *testing.T) {
+	if !MeetsMinOS("15.4.1", "14.0") {
+		t.Fatal("15.4.1 should satisfy minOS 14.0")
+	}
+	if !MeetsMinOS("15.4", "15.4.0") {
+		t.Fatal("15.4 should satisfy minOS 15.4.0")
+	}
+	if MeetsMinOS("13.6", "14.0") {
+		t.Fatal("13.6 must not satisfy minOS 14.0")
+	}
+	if !MeetsMinOS("15.4", "") {
+		t.Fatal("empty minOS should always be satisfied")
+	}
+}
