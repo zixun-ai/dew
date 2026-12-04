@@ -310,6 +310,11 @@ func CompareSparkle(curShort, curBuild, newShort, newBuild string) int {
 // Returns (cmp, displayCur, comparable). When comparable is false, callers must treat the app as up_to_date.
 func CompareAppWithCask(shortVer, buildVer, caskVer string) (int, string, bool) {
 	shortVer, buildVer, caskVer = strings.TrimSpace(shortVer), strings.TrimSpace(buildVer), strings.TrimSpace(caskVer)
+	// Some wrappers (e.g. Nutstore) ship a template Info.plist where both versions are "1.0";
+	// comparing that against the cask would report an update forever.
+	if isPlaceholderVersion(shortVer) && (buildVer == "" || isPlaceholderVersion(buildVer)) {
+		return 0, shortVer, false
+	}
 	pc := Parse(caskVer)
 	if !pc.Valid {
 		return 0, shortVer, false
@@ -355,6 +360,10 @@ func CompareAppWithCask(shortVer, buildVer, caskVer string) (int, string, bool) 
 		return 0, shortVer, false
 	}
 	return Compare(shortVer, caskVer), shortVer, true
+}
+
+func isPlaceholderVersion(s string) bool {
+	return s == "1" || s == "1.0" || s == "1.0.0"
 }
 
 func isDigitsOrUnderscore(s string) bool {

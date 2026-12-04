@@ -123,6 +123,9 @@ func TestCompareAppWithCask(t *testing.T) {
 		{"WeChat outdated via short", "4.2.0", "270390", "4.2.1.12", -1, true},
 		{"Antigravity newer than stale cask", "2.38.0", "2.38.0", "2.37.0", 1, true},
 		{"Unrelated build digits must not falsely align as glued major+minor", "1.2.3", "12.999", "1.2.4", -1, true},
+		{"Nutstore placeholder 1.0/1.0 cannot compare", "1.0", "1.0", "6.4.8", 0, false},
+		{"Placeholder 1/1 cannot compare", "1", "1", "2.0", 0, false},
+		{"Real 1.0 release with a distinct build still compares", "1.0", "42", "1.1", -1, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
