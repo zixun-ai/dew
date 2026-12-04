@@ -45,8 +45,8 @@ Recent Homebrew versions only load formulae from third-party taps you trust. If 
 Or download the archive for your Mac from the [Releases](https://github.com/zixun-ai/dew/releases) page (`arm64` for Apple Silicon, `amd64` for Intel), check it against `checksums.txt`, and put `dew` on your `PATH`:
 
 ```bash
-tar -xzf dew_0.1.1_darwin_arm64.tar.gz
-sudo mv dew_0.1.1_darwin_arm64/dew /usr/local/bin/
+tar -xzf dew_0.1.3_darwin_arm64.tar.gz
+sudo mv dew_0.1.3_darwin_arm64/dew /usr/local/bin/
 dew version
 ```
 

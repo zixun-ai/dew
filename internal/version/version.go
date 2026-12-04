@@ -310,13 +310,14 @@ func CompareSparkle(curShort, curBuild, newShort, newBuild string) int {
 // Returns (cmp, displayCur, comparable). When comparable is false, callers must treat the app as up_to_date.
 func CompareAppWithCask(shortVer, buildVer, caskVer string) (int, string, bool) {
 	shortVer, buildVer, caskVer = strings.TrimSpace(shortVer), strings.TrimSpace(buildVer), strings.TrimSpace(caskVer)
-	// Some wrappers (e.g. Nutstore) ship a template Info.plist where both versions are "1.0";
-	// comparing that against the cask would report an update forever.
-	if isPlaceholderVersion(shortVer) && (buildVer == "" || isPlaceholderVersion(buildVer)) {
-		return 0, shortVer, false
-	}
 	pc := Parse(caskVer)
 	if !pc.Valid {
+		return 0, shortVer, false
+	}
+	// Some wrappers (e.g. Nutstore: 1.0 / 1.0 vs cask 6.4.8) ship a template Info.plist;
+	// comparing that would report an update forever. Only a cask at 2.x or later marks
+	// it as a template: a real 1.0.0 app is still compared against 1.0.x / 1.x casks.
+	if isPlaceholderVersion(shortVer) && (buildVer == "" || isPlaceholderVersion(buildVer)) && pc.Core[0] >= 2 {
 		return 0, shortVer, false
 	}
 	ps, pb := Parse(shortVer), Parse(buildVer)

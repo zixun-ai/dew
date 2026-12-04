@@ -307,8 +307,8 @@ func TestExecuteUpgradePlanCancelKillsProcessGroup(t *testing.T) {
 
 	select {
 	case code := <-done:
-		if code == 0 {
-			t.Fatalf("expected non-zero exit code on cancellation, got 0")
+		if code != exitInterrupted {
+			t.Fatalf("exit code on cancellation = %d, want %d", code, exitInterrupted)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("executeUpgradePlan did not exit promptly after context cancel")
@@ -349,5 +349,42 @@ func TestInterruptedCheckAndUpExitNonZeroWithoutReport(t *testing.T) {
 		if !strings.Contains(stderr.String(), "interrupted") {
 			t.Errorf("%s: stderr = %q, want an interrupted message", name, stderr.String())
 		}
+	}
+}
+
+// cancelingProvider simulates Ctrl-C arriving while its first upgrade runs.
+type cancelingProvider struct {
+	stubProvider
+	cancel context.CancelFunc
+}
+
+func (p *cancelingProvider) Upgrade(ctx context.Context, item model.Item, dryRun bool) (model.UpgradeAction, error) {
+	p.upgraded = append(p.upgraded, item.ID)
+	p.cancel()
+	return model.UpgradeAction{}, ctx.Err()
+}
+
+func TestExecuteUpgradePlanStopsAfterInterrupt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	prov := &cancelingProvider{stubProvider: stubProvider{src: model.SourceBrewFormula}, cancel: cancel}
+	eng := &provider.Engine{Providers: []provider.Provider{prov}}
+	var items []model.Item
+	for _, name := range []string{"a", "b", "c"} {
+		items = append(items, model.Item{
+			ID: "brew-formula:" + name, Name: name, Source: model.SourceBrewFormula,
+			Status: model.StatusOutdated, UpgradeMode: model.UpgradeAuto,
+		})
+	}
+
+	var out, errBuf bytes.Buffer
+	if rc := executeUpgradePlan(ctx, eng, items, false, true, nil, &out, &errBuf); rc != exitInterrupted {
+		t.Fatalf("rc = %d, want %d", rc, exitInterrupted)
+	}
+	if len(prov.upgraded) != 1 {
+		t.Fatalf("upgrades attempted after Ctrl-C: %v", prov.upgraded)
+	}
+	if !strings.Contains(errBuf.String(), "2 of 3 action(s) not started") {
+		t.Fatalf("stderr = %q, want the remaining actions reported", errBuf.String())
 	}
 }

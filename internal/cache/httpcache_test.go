@@ -174,3 +174,27 @@ func TestFallsBackToStaleCacheWhenUnreachable(t *testing.T) {
 		t.Fatal("a canceled context (Ctrl-C) must not be masked by the stale cache")
 	}
 }
+
+// With timeout 0 the caller's context must be the only deadline: a client-level
+// timeout shorter than the provider's lookup budget cut slow feeds off early and
+// left the retry too little time to succeed.
+func TestNewWithZeroTimeoutUsesCallerDeadline(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		time.Sleep(300 * time.Millisecond)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	c := New(t.TempDir(), 0)
+	if c.HTTP.Timeout != 0 {
+		t.Fatalf("HTTP.Timeout = %v, want 0 so the context bounds the request", c.HTTP.Timeout)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	res, err := c.Get(ctx, srv.URL, nil, true)
+	if err != nil || string(res.Body) != "ok" || hits != 1 {
+		t.Fatalf("slow response within the deadline: body=%q err=%v hits=%d", res.Body, err, hits)
+	}
+}

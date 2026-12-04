@@ -32,7 +32,7 @@ type SparkleProvider struct {
 
 func NewSparkleProvider(c *cache.Client) *SparkleProvider {
 	if c == nil {
-		c = cache.New("", 8*time.Second)
+		c = cache.New("", 0)
 	}
 	return &SparkleProvider{Client: c, Timeout: feedTimeout, RunFunc: execx.Run}
 }

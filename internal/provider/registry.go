@@ -70,7 +70,7 @@ type RegistryProvider struct {
 
 func NewRegistryProvider(c *cache.Client) *RegistryProvider {
 	if c == nil {
-		c = cache.New("", 8*time.Second)
+		c = cache.New("", 0)
 	}
 	rules, _ := LoadEmbeddedRules()
 	return &RegistryProvider{

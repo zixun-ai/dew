@@ -120,7 +120,11 @@ func executeUpgradePlan(
 	}
 
 	failures := 0
-	for _, it := range selected {
+	for i, it := range selected {
+		if ctx.Err() != nil {
+			fmt.Fprintf(stderr, "\ndew up: interrupted; %d of %d action(s) not started\n", len(selected)-i, len(selected))
+			return exitInterrupted
+		}
 		prov := eng.FindProvider(it.Source)
 		if prov == nil {
 			fmt.Fprintf(stderr, "error: no provider registered for %s (%s)\n", it.Name, it.Source)
@@ -139,6 +143,10 @@ func executeUpgradePlan(
 		}
 	}
 
+	if ctx.Err() != nil {
+		fmt.Fprintln(stderr, "\ndew up: interrupted")
+		return exitInterrupted
+	}
 	if failures > 0 {
 		fmt.Fprintf(stderr, "\nCompleted with %d failure(s).\n", failures)
 		return 1

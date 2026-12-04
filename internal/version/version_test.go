@@ -125,6 +125,9 @@ func TestCompareAppWithCask(t *testing.T) {
 		{"Unrelated build digits must not falsely align as glued major+minor", "1.2.3", "12.999", "1.2.4", -1, true},
 		{"Nutstore placeholder 1.0/1.0 cannot compare", "1.0", "1.0", "6.4.8", 0, false},
 		{"Placeholder 1/1 cannot compare", "1", "1", "2.0", 0, false},
+		{"Real 1.0.0 app sees a 1.0.1 cask", "1.0.0", "1.0.0", "1.0.1", -1, true},
+		{"Real 1.0.0 app matching its cask is up to date", "1.0.0", "1.0.0", "1.0.0", 0, true},
+		{"Real 1.0 app sees a 1.1 cask", "1.0", "", "1.1", -1, true},
 		{"Real 1.0 release with a distinct build still compares", "1.0", "42", "1.1", -1, true},
 	}
 	for _, tc := range tests {

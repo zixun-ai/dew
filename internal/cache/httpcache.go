@@ -62,10 +62,9 @@ func DefaultDir() string {
 	return filepath.Join(home, "Library", "Caches", "dew", "http")
 }
 
+// New returns a cache client. timeout caps each HTTP exchange; pass 0 to leave the
+// caller's context as the only deadline, so a lookup can use its whole budget.
 func New(dir string, timeout time.Duration) *Client {
-	if timeout <= 0 {
-		timeout = 10 * time.Second
-	}
 	return &Client{
 		HTTP: &http.Client{Timeout: timeout, Transport: newHTTPTransport()},
 		Dir:  cmp.Or(dir, DefaultDir()),
