@@ -32,6 +32,18 @@ As of December 2026:
 
 Pick Dew if you work in a terminal, want one read-only answer to "what is out of date on this Mac", or want an agent or script to consume that answer as JSON. Pick a GUI tool if you prefer clicking through updates.
 
+## Install
+
+Download the archive for your Mac from the [Releases](https://github.com/zixun-ai/dew/releases) page (`arm64` for Apple Silicon, `amd64` for Intel), check it against `checksums.txt`, and put `dew` on your `PATH`:
+
+```bash
+tar -xzf dew_0.1.0_darwin_arm64.tar.gz
+sudo mv dew_0.1.0_darwin_arm64/dew /usr/local/bin/
+dew version
+```
+
+The binary is not signed or notarized. If you downloaded it with a browser, clear the quarantine flag once with `xattr -d com.apple.quarantine /usr/local/bin/dew`.
+
 ## Build From Source
 
 Requires Go 1.25+ on macOS. No third-party Go modules are downloaded.

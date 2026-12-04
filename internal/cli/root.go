@@ -7,7 +7,8 @@ import (
 	"os"
 )
 
-const Version = "0.1.0-dev"
+// Version is overridden at release time with -ldflags "-X dew/internal/cli.Version=<tag>".
+var Version = "0.1.0-dev"
 
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {

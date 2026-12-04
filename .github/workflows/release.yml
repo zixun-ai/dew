@@ -1,0 +1,50 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: test
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: build
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          for arch in arm64 amd64; do
+            out="dew_${ver}_darwin_${arch}"
+            mkdir -p "build/$out"
+            GOOS=darwin GOARCH=$arch go build -trimpath \
+              -ldflags "-s -w -X dew/internal/cli.Version=${ver}" \
+              -o "build/$out/dew" ./cmd/dew
+            cp LICENSE README.md "build/$out/"
+            tar -C build -czf "dist/$out.tar.gz" "$out"
+          done
+          (cd dist && shasum -a 256 *.tar.gz > checksums.txt)
+          file build/*/dew
+          "build/dew_${ver}_darwin_arm64/dew" version
+
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "dew $GITHUB_REF_NAME" \
+            --notes-file RELEASE_NOTES.md
