@@ -34,7 +34,15 @@ Pick Dew if you work in a terminal, want one read-only answer to "what is out of
 
 ## Install
 
-Download the archive for your Mac from the [Releases](https://github.com/zixun-ai/dew/releases) page (`arm64` for Apple Silicon, `amd64` for Intel), check it against `checksums.txt`, and put `dew` on your `PATH`:
+With Homebrew:
+
+```bash
+brew install zixun-ai/tap/dew
+```
+
+Recent Homebrew versions only load formulae from third-party taps you trust. If Homebrew says the tap is not trusted, run `brew trust --formula zixun-ai/tap/dew` and install again.
+
+Or download the archive for your Mac from the [Releases](https://github.com/zixun-ai/dew/releases) page (`arm64` for Apple Silicon, `amd64` for Intel), check it against `checksums.txt`, and put `dew` on your `PATH`:
 
 ```bash
 tar -xzf dew_0.1.1_darwin_arm64.tar.gz
