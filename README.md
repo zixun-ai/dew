@@ -163,8 +163,8 @@ Applications Coverage
   ...
 
 Local State
-  ✓ config     /Users/xzx/.config/dew/config.toml (0 pinned)
-  ✓ http cache /Users/xzx/Library/Caches/dew/http (15 entries, 1.6 MiB)
+  ✓ config     ~/.config/dew/config.toml (0 pinned)
+  ✓ http cache ~/Library/Caches/dew/http (15 entries, 1.6 MiB)
 ```
 
 ## JSON Contract (`schema_version: 1`)
