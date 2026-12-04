@@ -34,7 +34,7 @@ func NewSparkleProvider(c *cache.Client) *SparkleProvider {
 	if c == nil {
 		c = cache.New("", 8*time.Second)
 	}
-	return &SparkleProvider{Client: c, Timeout: 8 * time.Second, RunFunc: execx.Run}
+	return &SparkleProvider{Client: c, Timeout: feedTimeout, RunFunc: execx.Run}
 }
 
 func (p *SparkleProvider) Name() model.Source { return model.SourceSparkle }
@@ -85,7 +85,7 @@ func (p *SparkleProvider) checkOne(ctx context.Context, app appscan.AppBundle, o
 		UpgradeMode:    model.UpgradeManual,
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, resolveTimeout(p.Timeout, 8*time.Second))
+	reqCtx, cancel := context.WithTimeout(ctx, resolveTimeout(p.Timeout, feedTimeout))
 	defer cancel()
 
 	fetchRes, err := p.Client.Get(reqCtx, app.SUFeedURL, map[string]string{
@@ -96,7 +96,15 @@ func (p *SparkleProvider) checkOne(ctx context.Context, app appscan.AppBundle, o
 		return base
 	}
 
-	entries, err := ParseAppcast(fetchRes.Body)
+	item := evaluateAppcast(base, app, fetchRes.Body, opts)
+	if fetchRes.Stale {
+		item.Note = joinNote(item.Note, staleNote(fetchRes.FetchedAt))
+	}
+	return item
+}
+
+func evaluateAppcast(base model.Item, app appscan.AppBundle, feed []byte, opts Options) model.Item {
+	entries, err := ParseAppcast(feed)
 	if err != nil {
 		base.Status, base.Error = model.StatusError, fmt.Sprintf("parse appcast: %v", err)
 		return base
@@ -127,6 +135,14 @@ func (p *SparkleProvider) checkOne(ctx context.Context, app appscan.AppBundle, o
 		base.Status = model.StatusUpToDate
 	}
 	return base
+}
+
+// feedTimeout is the whole budget for one upstream lookup (Sparkle feed, npm, GitHub):
+// long enough for slow feeds behind a proxy, with room for one retry after a fast failure.
+const feedTimeout = 12 * time.Second
+
+func staleNote(fetchedAt time.Time) string {
+	return "server unreachable or too slow; using data cached " + fetchedAt.Local().Format("2006-01-02 15:04")
 }
 
 // v0.1 never modifies /Applications/*.app; Upgrade only opens the official download/release URL.

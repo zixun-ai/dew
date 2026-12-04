@@ -21,6 +21,7 @@ import (
 const (
 	maxResponseBytes = 10 << 20
 	defaultCacheTTL  = 5 * time.Minute
+	maxAttempts      = 2
 	userAgent        = "dew/0.1 (macOS; local-first update checker)"
 )
 
@@ -37,12 +38,20 @@ type FetchResult struct {
 	StatusCode int
 	FromCache  bool
 	Header     http.Header
+	// Stale is set when the server could not be reached and Body is the last cached copy,
+	// fetched at FetchedAt.
+	Stale     bool
+	FetchedAt time.Time
 }
 
 type Client struct {
 	HTTP *http.Client
 	Dir  string
 	TTL  time.Duration // Freshness window before sending conditional ETag/Last-Modified validation; 0 disables TTL.
+	// AttemptTimeout bounds each of the (at most two) network attempts. The default 0 lets the
+	// first attempt use the caller's whole deadline: slow feeds are common, so cutting them short
+	// turns a slow success into two failures. The retry then only helps fast failures (reset, 5xx).
+	AttemptTimeout time.Duration
 }
 
 func DefaultDir() string {
@@ -99,9 +108,82 @@ func (c *Client) Get(ctx context.Context, rawURL string, headers map[string]stri
 		}
 	}
 
+	var r response
+	var err error
+	for attempt := 1; ; attempt++ {
+		r, err = c.fetchOnce(ctx, rawURL, headers, cached, hasCached)
+		if !isTransient(r, err) || attempt >= maxAttempts || ctx.Err() != nil {
+			break
+		}
+	}
+
+	// A flaky or offline server should not turn a known answer into an error,
+	// but a user cancellation (Ctrl-C) must still surface as one.
+	if isTransient(r, err) && hasCached && !errors.Is(ctx.Err(), context.Canceled) {
+		return FetchResult{Body: cached.Body, StatusCode: http.StatusOK, FromCache: true, Stale: true, FetchedAt: cached.FetchedAt}, nil
+	}
+	if err != nil {
+		return FetchResult{StatusCode: r.status, Header: r.header}, err
+	}
+
+	if r.status == http.StatusNotModified && hasCached {
+		cached.FetchedAt = time.Now().UTC()
+		_ = c.save(rawURL, cached)
+		return FetchResult{Body: cached.Body, StatusCode: http.StatusNotModified, FromCache: true, Header: r.header}, nil
+	}
+
+	if len(r.body) > maxResponseBytes {
+		return FetchResult{StatusCode: r.status, Header: r.header}, errors.New("response exceeds 10 MiB limit")
+	}
+
+	if r.status >= 200 && r.status < 300 {
+		if !noCache {
+			_ = c.save(rawURL, Entry{
+				URL:          rawURL,
+				ETag:         r.header.Get("ETag"),
+				LastModified: r.header.Get("Last-Modified"),
+				FetchedAt:    time.Now().UTC(),
+				Body:         r.body,
+			})
+		}
+		return FetchResult{Body: r.body, StatusCode: r.status, Header: r.header}, nil
+	}
+
+	return FetchResult{
+		Body:       r.body,
+		StatusCode: r.status,
+		Header:     r.header,
+	}, fmt.Errorf("http %d for %s", r.status, rawURL)
+}
+
+type response struct {
+	status int
+	header http.Header
+	body   []byte
+}
+
+// isTransient reports failures worth one retry and a stale-cache fallback:
+// network/timeout errors and 5xx responses. 4xx answers are definitive.
+func isTransient(r response, err error) bool {
+	return err != nil || r.status >= 500
+}
+
+func (c *Client) fetchOnce(
+	ctx context.Context,
+	rawURL string,
+	headers map[string]string,
+	cached Entry,
+	hasCached bool,
+) (response, error) {
+	if c.AttemptTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.AttemptTimeout)
+		defer cancel()
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return FetchResult{}, fmt.Errorf("build request: %w", err)
+		return response{}, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("User-Agent", userAgent)
 	for k, v := range headers {
@@ -118,42 +200,15 @@ func (c *Client) Get(ctx context.Context, rawURL string, headers map[string]stri
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return FetchResult{}, err
+		return response{}, err
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusNotModified && hasCached {
-		cached.FetchedAt = time.Now().UTC()
-		_ = c.save(rawURL, cached)
-		return FetchResult{Body: cached.Body, StatusCode: http.StatusNotModified, FromCache: true, Header: resp.Header}, nil
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return response{status: resp.StatusCode, header: resp.Header}, err
 	}
-
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	if readErr != nil {
-		return FetchResult{StatusCode: resp.StatusCode, Header: resp.Header}, readErr
-	}
-	if len(body) > maxResponseBytes {
-		return FetchResult{StatusCode: resp.StatusCode, Header: resp.Header}, errors.New("response exceeds 10 MiB limit")
-	}
-
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if !noCache {
-			_ = c.save(rawURL, Entry{
-				URL:          rawURL,
-				ETag:         resp.Header.Get("ETag"),
-				LastModified: resp.Header.Get("Last-Modified"),
-				FetchedAt:    time.Now().UTC(),
-				Body:         body,
-			})
-		}
-		return FetchResult{Body: body, StatusCode: resp.StatusCode, Header: resp.Header}, nil
-	}
-
-	return FetchResult{
-		Body:       body,
-		StatusCode: resp.StatusCode,
-		Header:     resp.Header,
-	}, fmt.Errorf("http %d for %s", resp.StatusCode, rawURL)
+	return response{status: resp.StatusCode, header: resp.Header, body: body}, nil
 }
 
 func (c *Client) entryPath(rawURL string) string {

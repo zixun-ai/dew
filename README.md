@@ -37,8 +37,8 @@ Pick Dew if you work in a terminal, want one read-only answer to "what is out of
 Download the archive for your Mac from the [Releases](https://github.com/zixun-ai/dew/releases) page (`arm64` for Apple Silicon, `amd64` for Intel), check it against `checksums.txt`, and put `dew` on your `PATH`:
 
 ```bash
-tar -xzf dew_0.1.0_darwin_arm64.tar.gz
-sudo mv dew_0.1.0_darwin_arm64/dew /usr/local/bin/
+tar -xzf dew_0.1.1_darwin_arm64.tar.gz
+sudo mv dew_0.1.1_darwin_arm64/dew /usr/local/bin/
 dew version
 ```
 
@@ -63,7 +63,7 @@ go test -race ./...
 
 ### `dew check`
 
-Read-only concurrent scan with local HTTP caching under `~/Library/Caches/dew/http/` (5-minute freshness TTL with conditional ETag / Last-Modified revalidation after expiry). Outdated Homebrew dependency formulae are folded into one summary line by default; pass `--deps` to expand them. When `stdout` is a TTY, a single-line progress indicator updates on `stderr` and clears before printing results; pipes and `--json` emit nothing to `stderr`.
+Read-only concurrent scan with local HTTP caching under `~/Library/Caches/dew/http/` (5-minute freshness TTL with conditional ETag / Last-Modified revalidation after expiry). Each upstream lookup gets 12 seconds; a fast failure (connection reset, 5xx) is retried once. If a feed or API stays unreachable or too slow, `dew` reuses the last cached answer and says so in the item note or a `warn:` line instead of reporting an error. Outdated Homebrew dependency formulae are folded into one summary line by default; pass `--deps` to expand them. When `stdout` is a TTY, a single-line progress indicator updates on `stderr` and clears before printing results; pipes and `--json` emit nothing to `stderr`.
 
 ```text
 $ ./dew check
@@ -112,7 +112,7 @@ Flags:
 - `--json`: emit structured JSON (`schema_version: 1`, includes all items and `is_dependency`)
 - `--deps`: expand outdated dependency Homebrew formulae in table output
 - `--include-prerelease`: include beta, rc, nightly, and preview versions
-- `--no-cache`: bypass local HTTP TTL and ETag cache
+- `--no-cache`: bypass the local HTTP cache entirely (no TTL, no ETag revalidation, no stale fallback)
 
 ### `dew up`
 

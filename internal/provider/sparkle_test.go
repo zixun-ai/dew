@@ -2,10 +2,16 @@ package provider
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"dew/internal/appscan"
+	"dew/internal/cache"
 	"dew/internal/execx"
 	"dew/internal/model"
 )
@@ -107,5 +113,36 @@ func TestSparkleUpgradeRejectsNonHTTPURL(t *testing.T) {
 	}
 	if called {
 		t.Fatal("open must never be invoked for non-http(s) URL")
+	}
+}
+
+func TestSparkleUsesStaleFeedWhenServerUnreachable(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "testdata", "sparkle_appcast.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(raw)
+	}))
+	feedURL := srv.URL + "/appcast.xml"
+
+	client := cache.New(t.TempDir(), 2*time.Second)
+	client.TTL = 0
+	p := NewSparkleProvider(client)
+	app := appscan.AppBundle{Name: "Fixture", BundleID: "com.example.fixture", ShortVersion: "2.0.0", BuildVersion: "200", SUFeedURL: feedURL}
+	opts := Options{MacOSVersion: "15.4", Arch: "arm64"}
+
+	fresh := p.checkOne(context.Background(), app, opts)
+	if fresh.Status != model.StatusOutdated {
+		t.Fatalf("fresh check: status=%s err=%q", fresh.Status, fresh.Error)
+	}
+
+	srv.Close()
+	stale := p.checkOne(context.Background(), app, opts)
+	if stale.Status != model.StatusOutdated || stale.Error != "" || stale.LatestVersion != fresh.LatestVersion {
+		t.Fatalf("unreachable server must reuse the cached feed: %+v", stale)
+	}
+	if !strings.Contains(stale.Note, "server unreachable") {
+		t.Fatalf("stale result must say so in its note, got %q", stale.Note)
 	}
 }

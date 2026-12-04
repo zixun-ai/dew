@@ -26,7 +26,7 @@ Run against the local macOS machine (read-only):
 - `internal/model/` — Canonical JSON-serializable domain structs (`CheckReport`, `Item`, `ProviderDiag`, `UpgradeAction`). Keep `--json` schema stable (`schema_version: 1`).
 - `internal/execx/` — Process-group isolated subprocess runner (`Setpgid: true`, `context.WithTimeout`, kills `-pgid` on cancel/timeout). ALL external commands (`brew`, `mas`, `gh`, `open`, `sw_vers`, CLI `--version` probes) MUST go through `execx`.
 - `internal/version/` — Mixed macOS version parsing and comparison (SemVer, `v` prefix, `short (build)`, date versions, prerelease precedence, Sparkle short+build comparison, app-vs-cask short+build comparison).
-- `internal/cache/` — Local HTTP cache under `~/Library/Caches/dew/http/` (5-minute freshness TTL + conditional ETag / Last-Modified validation; `--no-cache` bypasses both).
+- `internal/cache/` — Local HTTP cache under `~/Library/Caches/dew/http/` (5-minute freshness TTL + conditional ETag / Last-Modified validation; one retry on fast failures; stale-copy fallback marked in notes when a server is unreachable; `--no-cache` bypasses all of it).
 - `internal/config/` — Read/write `~/.config/dew/config.toml` (pinned software names/IDs).
 - `internal/appscan/` — Single-pass `/Applications` and `~/Applications` scanner with pure-Go binary (`bplist00`) + XML `Info.plist` decoder and `_MASReceipt` detection.
 - `internal/provider/` — `Provider` interface, concurrent `Engine`, cross-source deduplication, local Homebrew cask payload matcher (`caskcatalog.go`), and concrete providers (`brew`, `sparkle`, `mas`, `registry` + embedded `rules.json`).

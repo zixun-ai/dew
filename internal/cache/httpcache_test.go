@@ -89,3 +89,88 @@ func TestCacheFreshTTLSkipsNetworkAndNoCacheBypasses(t *testing.T) {
 		t.Fatalf("future FetchedAt must not be treated as fresh TTL hit: err=%v fromCache=%v hits=%d", err, res4.FromCache, hits)
 	}
 }
+
+func TestRetriesOnceAfterServerError(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		if hits == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`ok`))
+	}))
+	defer srv.Close()
+
+	c := New(t.TempDir(), 5*time.Second)
+	res, err := c.Get(context.Background(), srv.URL, nil, true)
+	if err != nil || string(res.Body) != "ok" || hits != 2 {
+		t.Fatalf("want success on 2nd attempt: err=%v body=%q hits=%d", err, res.Body, hits)
+	}
+}
+
+func TestRetriesOnceAfterAttemptTimeout(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		if hits == 1 {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+			}
+			return
+		}
+		_, _ = w.Write([]byte(`ok`))
+	}))
+	defer srv.Close()
+
+	c := New(t.TempDir(), 5*time.Second)
+	c.AttemptTimeout = 100 * time.Millisecond
+	res, err := c.Get(context.Background(), srv.URL, nil, true)
+	if err != nil || string(res.Body) != "ok" || hits != 2 {
+		t.Fatalf("want success after one timed-out attempt: err=%v body=%q hits=%d", err, res.Body, hits)
+	}
+}
+
+func TestDoesNotRetryClientErrors(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	c := New(t.TempDir(), 5*time.Second)
+	if _, err := c.Get(context.Background(), srv.URL, nil, true); err == nil || hits != 1 {
+		t.Fatalf("404 must fail without retry: err=%v hits=%d", err, hits)
+	}
+}
+
+func TestFallsBackToStaleCacheWhenUnreachable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`cached`))
+	}))
+	url := srv.URL
+
+	c := New(t.TempDir(), 5*time.Second)
+	c.TTL = 0
+	if _, err := c.Get(context.Background(), url, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	srv.Close()
+
+	res, err := c.Get(context.Background(), url, nil, false)
+	if err != nil || !res.Stale || !res.FromCache || string(res.Body) != "cached" || res.FetchedAt.IsZero() {
+		t.Fatalf("want stale cached body: err=%v res=%+v", err, res)
+	}
+
+	if _, err := c.Get(context.Background(), url, nil, true); err == nil {
+		t.Fatal("--no-cache must not fall back to the stale cache")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.Get(ctx, url, nil, false); err == nil {
+		t.Fatal("a canceled context (Ctrl-C) must not be masked by the stale cache")
+	}
+}

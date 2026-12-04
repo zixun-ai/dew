@@ -76,7 +76,7 @@ func NewRegistryProvider(c *cache.Client) *RegistryProvider {
 	return &RegistryProvider{
 		Client:       c,
 		Rules:        rules,
-		Timeout:      8 * time.Second,
+		Timeout:      feedTimeout,
 		NPMBaseURL:   "https://registry.npmjs.org",
 		GitHubAPIURL: "https://api.github.com",
 		LookPathFunc: execx.LookPath,
@@ -297,7 +297,7 @@ func (p *RegistryProvider) checkOneApp(
 		item.Error = "missing app version in Info.plist"
 		return item, ""
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, resolveTimeout(p.Timeout, 8*time.Second))
+	reqCtx, cancel := context.WithTimeout(ctx, resolveTimeout(p.Timeout, feedTimeout))
 	defer cancel()
 	latestVer, releaseURL, warn, err := p.fetchGitHubLatest(
 		reqCtx, rule.Repo, rule.VersionRegex, opts.IncludePrerelease, opts.NoCache, ghAuth,
@@ -345,11 +345,11 @@ func (p *RegistryProvider) checkOneCLI(
 	}()
 	go func() {
 		defer wg.Done()
-		reqCtx, cancel := context.WithTimeout(ctx, resolveTimeout(p.Timeout, 8*time.Second))
+		reqCtx, cancel := context.WithTimeout(ctx, resolveTimeout(p.Timeout, feedTimeout))
 		defer cancel()
 		switch rule.Upstream {
 		case "npm":
-			latestVer, releaseURL, err = p.fetchNPMLatest(reqCtx, rule.Package, opts.IncludePrerelease, opts.NoCache)
+			latestVer, releaseURL, warn, err = p.fetchNPMLatest(reqCtx, rule.Package, opts.IncludePrerelease, opts.NoCache)
 		case "github_release":
 			latestVer, releaseURL, warn, err = p.fetchGitHubLatest(
 				reqCtx, rule.Repo, "", opts.IncludePrerelease, opts.NoCache, ghAuth,
@@ -385,19 +385,27 @@ func finalizeRegistryItem(item model.Item, curVer, latestVer, releaseURL string,
 	return item
 }
 
-func (p *RegistryProvider) fetchNPMLatest(ctx context.Context, pkg string, includePre, noCache bool) (string, string, error) {
+func (p *RegistryProvider) fetchNPMLatest(
+	ctx context.Context,
+	pkg string,
+	includePre, noCache bool,
+) (string, string, string, error) {
 	base := strings.TrimRight(cmp.Or(p.NPMBaseURL, "https://registry.npmjs.org"), "/")
 	// Use the tiny dist-tags endpoint (~100B instead of multi-MiB packument).
 	endpoint := base + "/-/package/" + url.PathEscape(pkg) + "/dist-tags"
 
 	res, err := p.Client.Get(ctx, endpoint, map[string]string{"Accept": "application/json"}, noCache)
 	if err != nil {
-		return "", "", fmt.Errorf("npm registry: %w", err)
+		return "", "", "", fmt.Errorf("npm registry: %w", err)
+	}
+	warn := ""
+	if res.Stale {
+		warn = fmt.Sprintf("npm %s: %s", pkg, staleNote(res.FetchedAt))
 	}
 
 	var distTags map[string]string
 	if err := json.Unmarshal(res.Body, &distTags); err != nil {
-		return "", "", fmt.Errorf("decode npm dist-tags: %w", err)
+		return "", "", "", fmt.Errorf("decode npm dist-tags: %w", err)
 	}
 
 	best := distTags["latest"]
@@ -409,9 +417,9 @@ func (p *RegistryProvider) fetchNPMLatest(ctx context.Context, pkg string, inclu
 		}
 	}
 	if best == "" {
-		return "", "", fmt.Errorf("npm package %s has no latest dist-tag", pkg)
+		return "", "", "", fmt.Errorf("npm package %s has no latest dist-tag", pkg)
 	}
-	return best, "https://www.npmjs.com/package/" + pkg, nil
+	return best, "https://www.npmjs.com/package/" + pkg, warn, nil
 }
 
 func (p *RegistryProvider) fetchGitHubLatest(
@@ -444,6 +452,9 @@ func (p *RegistryProvider) fetchGitHubLatest(
 			return "", "", warn, fmt.Errorf("GitHub API rate limit exceeded (set GITHUB_TOKEN or run 'gh auth login')")
 		}
 		return "", "", warn, fmt.Errorf("github releases: %w", err)
+	}
+	if res.Stale {
+		warn = joinNote(warn, fmt.Sprintf("github %s: %s", repo, staleNote(res.FetchedAt)))
 	}
 
 	type ghRelease struct {
