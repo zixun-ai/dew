@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"dew/internal/appscan"
 )
@@ -107,5 +108,45 @@ func TestLoadCaskCatalogMissingOrMalformed(t *testing.T) {
 	bad := LoadCaskCatalogFromFiles(badPayload, badIndex)
 	if bad.Available || bad.UnavailableReason == "" {
 		t.Fatalf("expected unavailable for unsupported index version, got %+v", bad)
+	}
+}
+
+func TestLoadLocalCaskCatalogPicksNewestPayload(t *testing.T) {
+	cacheDir := t.TempDir()
+	internalDir := filepath.Join(cacheDir, "api", "internal")
+	if err := os.MkdirAll(internalDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srcPayload, err := os.ReadFile(filepath.Join("..", "testdata", "cask_payload.jws.json.payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcIndex, err := os.ReadFile(filepath.Join("..", "testdata", "cask_payload.jws.json.payload.index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// "monterey" sorts alphabetically before "sequoia", but "sequoia" has the newer mtime.
+	oldP := filepath.Join(internalDir, "packages.arm64_monterey.jws.json.payload")
+	newP := filepath.Join(internalDir, "packages.arm64_sequoia.jws.json.payload")
+	for _, p := range []string{oldP, newP} {
+		_ = os.WriteFile(p, srcPayload, 0o644)
+		_ = os.WriteFile(p+".index", srcIndex, 0o644)
+	}
+	oldTime := time.Now().Add(-48 * time.Hour)
+	newTime := time.Now().Add(-1 * time.Hour)
+	if err := os.Chtimes(oldP, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(newP, newTime, newTime); err != nil {
+		t.Fatal(err)
+	}
+
+	cat := LoadLocalCaskCatalog(cacheDir)
+	if !cat.Available {
+		t.Fatalf("expected available catalog, got %s", cat.UnavailableReason)
+	}
+	if cat.PayloadPath != newP {
+		t.Fatalf("picked %q, want newer payload %q", cat.PayloadPath, newP)
 	}
 }

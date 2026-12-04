@@ -122,6 +122,7 @@ func TestCompareAppWithCask(t *testing.T) {
 		{"Google Earth Pro up to date via build", "7.3", "7.3.7.1327", "7.3.7.1327", 0, true},
 		{"WeChat outdated via short", "4.2.0", "270390", "4.2.1.12", -1, true},
 		{"Antigravity newer than stale cask", "2.38.0", "2.38.0", "2.37.0", 1, true},
+		{"Unrelated build digits must not falsely align as glued major+minor", "1.2.3", "12.999", "1.2.4", -1, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

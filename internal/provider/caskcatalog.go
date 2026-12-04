@@ -64,7 +64,19 @@ func LoadLocalCaskCatalog(brewCacheDir string) CaskCatalog {
 	if err != nil || len(matches) == 0 {
 		return CaskCatalog{UnavailableReason: "local Homebrew API payload not found in " + internalDir}
 	}
-	slices.Sort(matches)
+	slices.SortFunc(matches, func(a, b string) int {
+		ia, ea := os.Stat(a)
+		ib, eb := os.Stat(b)
+		if ea == nil && eb == nil {
+			if !ia.ModTime().Equal(ib.ModTime()) {
+				if ia.ModTime().After(ib.ModTime()) {
+					return -1
+				}
+				return 1
+			}
+		}
+		return strings.Compare(a, b)
+	})
 	return LoadCaskCatalogFromFiles(matches[0], matches[0]+".index")
 }
 
@@ -101,9 +113,14 @@ func LoadCaskCatalogFromFiles(payloadPath, indexPath string) CaskCatalog {
 	if err != nil || len(line1) == 0 {
 		return fail("unrecognized Homebrew payload header line")
 	}
+	const (
+		maxMetaSliceBytes = 1 << 20
+		maxCaskSliceBytes = 128 << 20
+	)
 	baseOff, fileSize := int64(len(line1)), fi.Size()
 
-	if ms, ok := idx.TopLevel["metadata"]; ok && ms[0] >= 0 && ms[1] > 0 && baseOff+ms[0]+ms[1] <= fileSize {
+	if ms, ok := idx.TopLevel["metadata"]; ok && ms[0] >= 0 && ms[1] > 0 &&
+		ms[0] <= fileSize-baseOff && ms[1] <= fileSize-baseOff-ms[0] && ms[1] <= maxMetaSliceBytes {
 		buf := make([]byte, ms[1])
 		var meta struct {
 			GeneratedAt int64 `json:"generated_at"`
@@ -112,7 +129,7 @@ func LoadCaskCatalogFromFiles(payloadPath, indexPath string) CaskCatalog {
 			cat.GeneratedAt = time.Unix(meta.GeneratedAt, 0)
 		}
 	}
-	if baseOff+caskSpan[0]+caskSpan[1] > fileSize {
+	if caskSpan[0] > fileSize-baseOff || caskSpan[1] > fileSize-baseOff-caskSpan[0] || caskSpan[1] > maxCaskSliceBytes {
 		return fail("Homebrew payload casks slice exceeds file size")
 	}
 	casksBuf := make([]byte, caskSpan[1])

@@ -92,8 +92,10 @@ func (c *Client) Get(ctx context.Context, rawURL string, headers map[string]stri
 	var hasCached bool
 	if !noCache {
 		cached, hasCached = c.load(rawURL)
-		if hasCached && c.TTL > 0 && !cached.FetchedAt.IsZero() && time.Since(cached.FetchedAt) < c.TTL {
-			return FetchResult{Body: cached.Body, StatusCode: http.StatusOK, FromCache: true}, nil
+		if hasCached && c.TTL > 0 && !cached.FetchedAt.IsZero() {
+			if age := time.Since(cached.FetchedAt); age >= 0 && age < c.TTL {
+				return FetchResult{Body: cached.Body, StatusCode: http.StatusOK, FromCache: true}, nil
+			}
 		}
 	}
 

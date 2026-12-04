@@ -79,4 +79,13 @@ func TestCacheFreshTTLSkipsNetworkAndNoCacheBypasses(t *testing.T) {
 	if err != nil || res3.FromCache || hits != 2 {
 		t.Fatalf("noCache must bypass TTL: err=%v fromCache=%v hits=%d", err, res3.FromCache, hits)
 	}
+
+	// Future FetchedAt (clock jumped backwards) must NOT bypass validation forever.
+	if err := c.save(srv.URL, Entry{URL: srv.URL, FetchedAt: time.Now().UTC().Add(time.Hour), Body: []byte(`{"stale":true}`)}); err != nil {
+		t.Fatal(err)
+	}
+	res4, err := c.Get(context.Background(), srv.URL, nil, false)
+	if err != nil || res4.FromCache || hits != 3 {
+		t.Fatalf("future FetchedAt must not be treated as fresh TTL hit: err=%v fromCache=%v hits=%d", err, res4.FromCache, hits)
+	}
 }

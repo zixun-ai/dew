@@ -367,7 +367,7 @@ func (p *RegistryProvider) checkOneCLI(
 		if vErr != nil {
 			item.Error = fmt.Sprintf("version probe failed: %v", vErr)
 		}
-		return item, ""
+		return item, warn
 	}
 	item.CurrentVersion = curVer
 	return finalizeRegistryItem(item, curVer, latestVer, releaseURL, err), warn

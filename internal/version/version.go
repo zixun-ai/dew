@@ -334,7 +334,10 @@ func CompareAppWithCask(shortVer, buildVer, caskVer string) (int, string, bool) 
 	}
 
 	// 2) Glued major+minor build: OneDrive (short=26.213.1101, build=26213.1101.0006 vs cask=26.213.1101.0008).
-	if pb.Valid && len(pc.Core) == len(pb.Core)+1 && len(pc.Core) >= 3 &&
+	if ps.Valid && pb.Valid && len(pc.Core) == len(pb.Core)+1 && len(pc.Core) >= 4 &&
+		len(ps.Core) >= 3 && len(ps.Core) < len(pc.Core) &&
+		slicesEqual(ps.Core, pc.Core[:len(ps.Core)]) &&
+		pb.Core[1] == pc.Core[2] &&
 		strconv.Itoa(pc.Core[0])+strconv.Itoa(pc.Core[1]) == strconv.Itoa(pb.Core[0]) {
 		parts := []string{strconv.Itoa(pc.Core[0]), strconv.Itoa(pc.Core[1])}
 		for _, seg := range pb.Core[1:] {
