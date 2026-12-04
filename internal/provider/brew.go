@@ -19,6 +19,7 @@ import (
 var brewEnv = []string{
 	"HOMEBREW_NO_AUTO_UPDATE=1",
 	"HOMEBREW_NO_ENV_HINTS=1",
+	"HOMEBREW_NO_ANALYTICS=1",
 }
 
 type BrewProvider struct {
@@ -85,7 +86,7 @@ func (p *BrewProvider) Upgrade(ctx context.Context, item model.Item, dryRun bool
 	}
 
 	_, err := resolveRunner(p.RunFunc)(ctx, execx.Options{
-		Env:     []string{"HOMEBREW_NO_ENV_HINTS=1"},
+		Env:     []string{"HOMEBREW_NO_ENV_HINTS=1", "HOMEBREW_NO_ANALYTICS=1"},
 		Timeout: 10 * time.Minute,
 		Stdout:  os.Stdout,
 		Stderr:  os.Stderr,
