@@ -137,3 +137,58 @@ func (w *lineSignal) String() string {
 	defer w.mu.Unlock()
 	return w.buf.String()
 }
+
+// escapedDaemon forks a child that calls setsid() (leaving the process group
+// Run kills), prints its PID and keeps the inherited stdout open for 8 seconds.
+const escapedDaemon = `$| = 1; if (fork) { exit 0 } POSIX::setsid(); print "$$\n"; sleep 8`
+
+func killDaemon(t *testing.T, stdout []byte) {
+	t.Helper()
+	if pid, err := strconv.Atoi(strings.TrimSpace(string(stdout))); err == nil && pid > 0 {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+}
+
+func TestRunTimeoutNotBlockedByEscapedDaemon(t *testing.T) {
+	if _, ok := LookPath("perl"); !ok {
+		t.Skip("perl not available")
+	}
+	start := time.Now()
+	res, err := Run(context.Background(), Options{Timeout: time.Second},
+		"sh", "-c", `perl -MPOSIX -e '`+escapedDaemon+`'; sleep 30`,
+	)
+	elapsed := time.Since(start)
+	killDaemon(t, res.Stdout)
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("Run returned after %v; an escaped daemon holding stdout must not outlast the 1s timeout", elapsed)
+	}
+}
+
+func TestRunReturnsWhenOnlyEscapedDaemonHoldsPipe(t *testing.T) {
+	if _, ok := LookPath("perl"); !ok {
+		t.Skip("perl not available")
+	}
+	start := time.Now()
+	res, err := Run(context.Background(), Options{Timeout: 30 * time.Second},
+		"perl", "-MPOSIX", "-e", escapedDaemon,
+	)
+	elapsed := time.Since(start)
+	killDaemon(t, res.Stdout)
+
+	if err != nil {
+		t.Fatalf("command exited 0, so Run should succeed: %v", err)
+	}
+	if res.ExitCode != 0 {
+		t.Fatalf("exit code = %d, want 0", res.ExitCode)
+	}
+	if strings.TrimSpace(string(res.Stdout)) == "" {
+		t.Fatal("expected the daemon's output written before the pipe was closed")
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("Run returned after %v; it waited on the escaped daemon", elapsed)
+	}
+}

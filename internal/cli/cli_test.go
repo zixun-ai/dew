@@ -327,3 +327,27 @@ func TestExecuteUpgradePlanCancelKillsProcessGroup(t *testing.T) {
 		t.Fatalf("orphan child process %d survived dew up cancellation", childPID)
 	}
 }
+
+func TestInterruptedCheckAndUpExitNonZeroWithoutReport(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cfg := filepath.Join(t.TempDir(), "config.toml")
+
+	for name, run := range map[string]func(stdout, stderr *bytes.Buffer) int{
+		"check": func(o, e *bytes.Buffer) int { return runCheck(ctx, []string{"--json"}, cfg, o, e) },
+		"up": func(o, e *bytes.Buffer) int {
+			return runUp(ctx, []string{"--all", "--dry-run"}, cfg, strings.NewReader(""), o, e)
+		},
+	} {
+		var stdout, stderr bytes.Buffer
+		if rc := run(&stdout, &stderr); rc != exitInterrupted {
+			t.Errorf("%s: rc = %d, want %d", name, rc, exitInterrupted)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("%s: an interrupted run must not print a report, got %d bytes", name, stdout.Len())
+		}
+		if !strings.Contains(stderr.String(), "interrupted") {
+			t.Errorf("%s: stderr = %q, want an interrupted message", name, stderr.String())
+		}
+	}
+}

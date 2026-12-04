@@ -64,6 +64,9 @@ Examples:
 	}
 
 	report := eng.Check(ctx, *includePre, *noCache)
+	if interrupted(ctx, stderr, "up") {
+		return exitInterrupted
+	}
 	selected, skippedPinned, missing := selectUpgradeItems(report.Items, targets, *all)
 
 	for _, m := range missing {

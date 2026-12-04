@@ -57,7 +57,20 @@ func (p *MASProvider) Check(ctx context.Context, opts Options) (res Result) {
 	}
 
 	res.Items = ParseMASOutput(listOut.Stdout, outdatedOut.Stdout, opts.Apps)
+	if outdatedErr != nil {
+		markUnverified(res.Items, "update status unknown: mas outdated failed")
+	}
 	return res
+}
+
+// markUnverified turns items that only look up to date, because the outdated
+// list could not be read, into errors so a failed lookup never hides an update.
+func markUnverified(items []model.Item, reason string) {
+	for i := range items {
+		if items[i].Status == model.StatusUpToDate {
+			items[i].Status, items[i].LatestVersion, items[i].Error = model.StatusError, "", reason
+		}
+	}
 }
 
 func (p *MASProvider) Upgrade(ctx context.Context, item model.Item, dryRun bool) (model.UpgradeAction, error) {

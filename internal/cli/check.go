@@ -33,6 +33,20 @@ func newEngineWithConfig(configPath string) (*provider.Engine, string) {
 	}, warn
 }
 
+// exitInterrupted is the conventional shell status for a run stopped by SIGINT.
+const exitInterrupted = 130
+
+// interrupted reports whether ctx was canceled (Ctrl-C or SIGTERM). A canceled
+// scan holds "context canceled" errors and silently missing updates, so callers
+// must not render it as if it were a complete report.
+func interrupted(ctx context.Context, stderr io.Writer, cmd string) bool {
+	if ctx.Err() == nil {
+		return false
+	}
+	fmt.Fprintf(stderr, "dew %s: interrupted; results were incomplete and are not shown\n", cmd)
+	return true
+}
+
 func runCheck(ctx context.Context, args []string, configPath string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -81,6 +95,9 @@ Examples:
 	report := eng.Check(ctx, *includePre, *noCache)
 	if prog != nil {
 		prog.Clear()
+	}
+	if interrupted(ctx, stderr, "check") {
+		return exitInterrupted
 	}
 
 	if *asJSON {

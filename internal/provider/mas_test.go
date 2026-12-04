@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"dew/internal/appscan"
@@ -55,5 +56,28 @@ func TestMASProviderSkipsWhenCLIMissing(t *testing.T) {
 	res := p.Check(context.Background(), Options{})
 	if res.Available || res.Skipped == "" || ran {
 		t.Fatalf("expected clean skip when mas missing: avail=%v skipped=%q ran=%v", res.Available, res.Skipped, ran)
+	}
+}
+
+func TestMASProviderMarksAppsUnknownWhenOutdatedFails(t *testing.T) {
+	p := &MASProvider{
+		LookPathFunc: func(string) (string, bool) { return "/opt/homebrew/bin/mas", true },
+		RunFunc: func(_ context.Context, _ execx.Options, _ string, args ...string) (execx.Result, error) {
+			if args[0] == "list" {
+				return execx.Result{Stdout: []byte("682658836  GarageBand  (10.4.12)\n")}, nil
+			}
+			return execx.Result{ExitCode: 1}, errors.New("exit status 1")
+		},
+	}
+	res := p.Check(context.Background(), Options{})
+	if len(res.Items) != 1 {
+		t.Fatalf("len(items) = %d, want 1", len(res.Items))
+	}
+	gb := res.Items[0]
+	if gb.Status != model.StatusError || gb.Error == "" || gb.LatestVersion != "" {
+		t.Fatalf("a failed 'mas outdated' must not report GarageBand up to date: %+v", gb)
+	}
+	if len(res.Warnings) == 0 {
+		t.Fatal("expected a provider warning for the failed 'mas outdated'")
 	}
 }

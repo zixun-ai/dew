@@ -19,6 +19,12 @@ type Result struct {
 	Duration time.Duration
 }
 
+// pipeWaitDelay bounds how long Run waits for stdout/stderr to close after the
+// child exits or is killed. A descendant that called setsid() escapes the
+// process-group kill but can still hold the pipes open; without this bound such
+// a daemon would block Run past its timeout for as long as it lives.
+const pipeWaitDelay = time.Second
+
 type Options struct {
 	Env     []string
 	Dir     string
@@ -45,6 +51,7 @@ func Run(ctx context.Context, opts Options, name string, args ...string) (Result
 		cmd.Env = append(os.Environ(), opts.Env...)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = pipeWaitDelay
 
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdoutBuf, &stderrBuf
@@ -71,6 +78,12 @@ func Run(ctx context.Context, opts Options, name string, args ...string) (Result
 		if ctx.Err() != nil {
 			waitErr = fmt.Errorf("command %s canceled: %w", name, ctx.Err())
 		}
+	}
+
+	// The command itself exited cleanly; only a lingering descendant kept the
+	// pipes open, so what was captured is the command's complete output.
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		waitErr = nil
 	}
 
 	res := Result{Stdout: stdoutBuf.Bytes(), Stderr: stderrBuf.Bytes(), Duration: time.Since(start)}
