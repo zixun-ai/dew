@@ -3,11 +3,16 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"dew/internal/execx"
 	"dew/internal/model"
 	"dew/internal/provider"
 )
@@ -245,5 +250,80 @@ func TestRenderDoctorCaskStaleness(t *testing.T) {
 	}, ansi{enabled: false}, now)
 	if !strings.Contains(staleBuf.String(), "brew update") || !strings.Contains(staleBuf.String(), "9d old") {
 		t.Fatalf("stale catalog (>7d) must warn user to run 'brew update':\n%s", staleBuf.String())
+	}
+}
+
+type hangingUpgradeProvider struct {
+	pidFile string
+}
+
+func (h *hangingUpgradeProvider) Name() model.Source { return model.SourceBrewFormula }
+func (h *hangingUpgradeProvider) Check(context.Context, provider.Options) provider.Result {
+	return provider.Result{Source: model.SourceBrewFormula, Available: true}
+}
+func (h *hangingUpgradeProvider) Upgrade(ctx context.Context, item model.Item, dryRun bool) (model.UpgradeAction, error) {
+	action := model.UpgradeAction{ItemID: item.ID, Name: item.Name, Source: item.Source, Mode: model.UpgradeAuto, DryRun: dryRun}
+	_, err := execx.Run(ctx, execx.Options{Timeout: 30 * time.Second},
+		"sh", "-c", `sleep 30 & echo $! > "$1"; wait`, "--", h.pidFile)
+	return action, err
+}
+
+func TestExecuteUpgradePlanCancelKillsProcessGroup(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	eng := &provider.Engine{Providers: []provider.Provider{&hangingUpgradeProvider{pidFile: pidFile}}}
+	items := []model.Item{{
+		ID: "brew-formula:fake", Name: "fake", Source: model.SourceBrewFormula,
+		CurrentVersion: "1.0.0", LatestVersion: "1.1.0", Status: model.StatusOutdated, UpgradeMode: model.UpgradeAuto,
+	}}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var out, errBuf bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- executeUpgradePlan(ctx, eng, items, false, true, nil, &out, &errBuf)
+	}()
+
+	// Wait for the fake upgrade subprocess to spawn its background child and record its PID.
+	var childPID int
+	waitDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		if raw, err := os.ReadFile(pidFile); err == nil {
+			if pid, parseErr := strconv.Atoi(strings.TrimSpace(string(raw))); parseErr == nil && pid > 0 {
+				childPID = pid
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if childPID == 0 {
+		cancel()
+		t.Fatal("timed out waiting for fake upgrade child process PID")
+	}
+
+	// Simulate Ctrl-C cancellation while dew up is executing.
+	cancel()
+
+	select {
+	case code := <-done:
+		if code == 0 {
+			t.Fatalf("expected non-zero exit code on cancellation, got 0")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("executeUpgradePlan did not exit promptly after context cancel")
+	}
+
+	// Verify the entire process group (including background sleep child) was terminated.
+	killDeadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(killDeadline) {
+		if err := syscall.Kill(childPID, 0); errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := syscall.Kill(childPID, 0); err == nil {
+		_ = syscall.Kill(childPID, syscall.SIGKILL)
+		t.Fatalf("orphan child process %d survived dew up cancellation", childPID)
 	}
 }
