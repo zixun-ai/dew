@@ -245,10 +245,20 @@ func ParseBrewJSON(infoRaw, outdatedRaw []byte, apps []appscan.AppBundle) ([]mod
 		status, note = guardBrewDowngrade(status, curVer, latestVer, note)
 
 		items = append(items, model.Item{
-			ID: "brew-cask:" + c.Token, Name: displayName, Source: model.SourceBrewCask,
-			PackageID: c.Token, BundleID: bundleID, AppPath: appPath, BinaryPath: binPath,
-			CurrentVersion: curVer, LatestVersion: latestVer, CurrentBuild: curBuild,
-			Status: status, Pinned: pinned, UpgradeMode: model.UpgradeAuto, Note: note,
+			ID:             "brew-cask:" + c.Token,
+			Name:           displayName,
+			Source:         model.SourceBrewCask,
+			PackageID:      c.Token,
+			BundleID:       bundleID,
+			AppPath:        appPath,
+			BinaryPath:     binPath,
+			CurrentVersion: curVer,
+			LatestVersion:  latestVer,
+			CurrentBuild:   curBuild,
+			Status:         status,
+			Pinned:         pinned,
+			UpgradeMode:    model.UpgradeAuto,
+			Note:           note,
 		})
 	}
 
@@ -288,9 +298,17 @@ func ParseBrewJSON(infoRaw, outdatedRaw []byte, apps []appscan.AppBundle) ([]mod
 		status, note = guardBrewDowngrade(status, curVer, latestVer, note)
 
 		items = append(items, model.Item{
-			ID: "brew-formula:" + f.Name, Name: f.Name, Source: model.SourceBrewFormula, PackageID: f.Name,
-			CurrentVersion: curVer, LatestVersion: latestVer, Status: status,
-			Pinned: pinned, IsDependency: !onRequest, UpgradeMode: model.UpgradeAuto, Note: note,
+			ID:             "brew-formula:" + f.Name,
+			Name:           f.Name,
+			Source:         model.SourceBrewFormula,
+			PackageID:      f.Name,
+			CurrentVersion: curVer,
+			LatestVersion:  latestVer,
+			Status:         status,
+			Pinned:         pinned,
+			IsDependency:   !onRequest,
+			UpgradeMode:    model.UpgradeAuto,
+			Note:           note,
 		})
 	}
 
@@ -316,14 +334,10 @@ func extractCaskPaths(artifacts []map[string]json.RawMessage) (appPath, binPath 
 		if rawApp, ok := art["app"]; ok && appPath == "" {
 			if strings.HasSuffix(target, ".app") {
 				appPath = target
-			} else {
-				var appList []json.RawMessage
-				var first string
-				if json.Unmarshal(rawApp, &appList) == nil && len(appList) > 0 && json.Unmarshal(appList[0], &first) == nil && strings.HasSuffix(first, ".app") {
-					appPath = first
-					if !filepath.IsAbs(first) {
-						appPath = filepath.Join("/Applications", first)
-					}
+			} else if first := firstAppArtifact(rawApp); first != "" {
+				appPath = first
+				if !filepath.IsAbs(first) {
+					appPath = filepath.Join("/Applications", first)
 				}
 			}
 		}
@@ -340,4 +354,16 @@ func extractCaskPaths(artifacts []map[string]json.RawMessage) (appPath, binPath 
 		}
 	}
 	return appPath, binPath, quitIDs
+}
+
+func firstAppArtifact(raw json.RawMessage) string {
+	var appList []json.RawMessage
+	if err := json.Unmarshal(raw, &appList); err != nil || len(appList) == 0 {
+		return ""
+	}
+	var first string
+	if err := json.Unmarshal(appList[0], &first); err != nil || !strings.HasSuffix(first, ".app") {
+		return ""
+	}
+	return first
 }

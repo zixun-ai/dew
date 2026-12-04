@@ -104,7 +104,9 @@ func isHomebrewPath(p string) bool {
 		return false
 	}
 	sl := filepath.ToSlash(p)
-	return strings.HasPrefix(sl, "/opt/homebrew/") || strings.HasPrefix(sl, "/usr/local/Cellar/") || strings.HasPrefix(sl, "/usr/local/Caskroom/")
+	return strings.HasPrefix(sl, "/opt/homebrew/") ||
+		strings.HasPrefix(sl, "/usr/local/Cellar/") ||
+		strings.HasPrefix(sl, "/usr/local/Caskroom/")
 }
 
 func mergePair(primary, secondary model.Item) model.Item {

@@ -15,19 +15,29 @@ import (
 	"dew/internal/appscan"
 )
 
-var zapBundleIDRe = regexp.MustCompile(`/Library/(?:Preferences|Saved Application State|Application Scripts|Containers|Caches|Application Support)/([A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+)$`)
+const zapLibraryDirs = `Preferences|Saved Application State|Application Scripts|Containers|Caches|Application Support`
+
+var zapBundleIDRe = regexp.MustCompile(
+	`/Library/(?:` + zapLibraryDirs + `)/([A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+)$`,
+)
 
 type CatalogCask struct {
-	Token, Version, Homepage               string
-	OwnedIDs, WeakIDs, AppNames, Conflicts map[string]bool
+	Token     string
+	Version   string
+	Homepage  string
+	OwnedIDs  map[string]bool // zap bundle IDs and uninstall pkgutil IDs
+	WeakIDs   map[string]bool // uninstall quit/launchctl IDs
+	AppNames  map[string]bool // lowercased .app basenames from :app / :delete
+	Conflicts map[string]bool // lowercased conflicting cask tokens
 }
 
 type CaskCatalog struct {
-	Available                      bool
-	UnavailableReason, PayloadPath string
-	GeneratedAt                    time.Time
-	Entries                        map[string]CatalogCask
-	ByBundleID                     map[string][]string
+	Available         bool
+	UnavailableReason string
+	PayloadPath       string
+	GeneratedAt       time.Time
+	Entries           map[string]CatalogCask
+	ByBundleID        map[string][]string
 }
 
 func DefaultBrewCacheDir() string {
@@ -186,7 +196,9 @@ func parseCatalogCask(token string, rc rawPayloadCask) CatalogCask {
 					case "trash":
 						if kind == "zap" {
 							for _, s := range vals {
-								clean := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(s, "*"), ".plist"), ".savedState")
+								clean := strings.TrimSuffix(s, "*")
+								clean = strings.TrimSuffix(clean, ".plist")
+								clean = strings.TrimSuffix(clean, ".savedState")
 								if sub := zapBundleIDRe.FindStringSubmatch(clean); len(sub) >= 2 {
 									cc.OwnedIDs[strings.ToLower(sub[1])] = true
 								}
@@ -208,12 +220,17 @@ func parseCatalogCask(token string, rc rawPayloadCask) CatalogCask {
 
 func addAppName(dst map[string]bool, raw json.RawMessage) {
 	var single string
-	if json.Unmarshal(raw, &single) == nil && strings.HasSuffix(strings.ToLower(single), ".app") {
-		dst[strings.ToLower(filepath.Base(single))] = true
+	if err := json.Unmarshal(raw, &single); err == nil {
+		if strings.HasSuffix(strings.ToLower(single), ".app") {
+			dst[strings.ToLower(filepath.Base(single))] = true
+		}
 		return
 	}
 	var arr []json.RawMessage
-	if json.Unmarshal(raw, &arr) == nil && len(arr) > 0 && json.Unmarshal(arr[0], &single) == nil && strings.HasSuffix(strings.ToLower(single), ".app") {
+	if err := json.Unmarshal(raw, &arr); err != nil || len(arr) == 0 {
+		return
+	}
+	if err := json.Unmarshal(arr[0], &single); err == nil && strings.HasSuffix(strings.ToLower(single), ".app") {
 		dst[strings.ToLower(filepath.Base(single))] = true
 	}
 }

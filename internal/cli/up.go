@@ -84,7 +84,14 @@ Examples:
 	return executeUpgradePlan(ctx, eng, selected, *dryRun, *yes, stdin, stdout, stderr)
 }
 
-func executeUpgradePlan(ctx context.Context, eng *provider.Engine, selected []model.Item, dryRun, yes bool, stdin io.Reader, stdout, stderr io.Writer) int {
+func executeUpgradePlan(
+	ctx context.Context,
+	eng *provider.Engine,
+	selected []model.Item,
+	dryRun, yes bool,
+	stdin io.Reader,
+	stdout, stderr io.Writer,
+) int {
 	c := ansi{enabled: isTTY(stdout)}
 	printUpgradePlan(stdout, selected, c)
 
@@ -153,8 +160,9 @@ func printUpgradePlan(w io.Writer, items []model.Item, c ansi) {
 	writeTable(w, "  ", []string{"NAME", "SOURCE", "VERSION", "MODE", "ACTION"}, rows, c)
 
 	if hasManual {
-		fmt.Fprintf(w, "\n%s\n",
-			c.dim("Safety note: v0.1 never overwrites /Applications/*.app; manual items only open official download/release links or print upgrade commands."))
+		note := "Safety note: v0.1 never overwrites /Applications/*.app; " +
+			"manual items only open official download/release links or print upgrade commands."
+		fmt.Fprintf(w, "\n%s\n", c.dim(note))
 	}
 }
 

@@ -137,14 +137,21 @@ func (c *Client) Get(ctx context.Context, rawURL string, headers map[string]stri
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if !noCache {
 			_ = c.save(rawURL, Entry{
-				URL: rawURL, ETag: resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified"),
-				FetchedAt: time.Now().UTC(), Body: body,
+				URL:          rawURL,
+				ETag:         resp.Header.Get("ETag"),
+				LastModified: resp.Header.Get("Last-Modified"),
+				FetchedAt:    time.Now().UTC(),
+				Body:         body,
 			})
 		}
 		return FetchResult{Body: body, StatusCode: resp.StatusCode, Header: resp.Header}, nil
 	}
 
-	return FetchResult{Body: body, StatusCode: resp.StatusCode, Header: resp.Header}, fmt.Errorf("http %d for %s", resp.StatusCode, rawURL)
+	return FetchResult{
+		Body:       body,
+		StatusCode: resp.StatusCode,
+		Header:     resp.Header,
+	}, fmt.Errorf("http %d for %s", resp.StatusCode, rawURL)
 }
 
 func (c *Client) entryPath(rawURL string) string {
@@ -154,8 +161,11 @@ func (c *Client) entryPath(rawURL string) string {
 
 func (c *Client) load(rawURL string) (Entry, bool) {
 	data, err := os.ReadFile(c.entryPath(rawURL))
+	if err != nil {
+		return Entry{}, false
+	}
 	var e Entry
-	if err != nil || json.Unmarshal(data, &e) != nil || e.URL != rawURL {
+	if err := json.Unmarshal(data, &e); err != nil || e.URL != rawURL {
 		return Entry{}, false
 	}
 	return e, true
@@ -174,12 +184,12 @@ func (c *Client) save(rawURL string, e Entry) error {
 		return err
 	}
 	tmpName := tmp.Name()
-	if _, err = tmp.Write(data); err == nil {
-		err = tmp.Close()
-	} else {
+	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
 	}
-	if err != nil {
+	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpName)
 		return err
 	}

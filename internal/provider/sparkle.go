@@ -132,16 +132,32 @@ func (p *SparkleProvider) checkOne(ctx context.Context, app appscan.AppBundle, o
 // v0.1 never modifies /Applications/*.app; Upgrade only opens the official download/release URL.
 func (p *SparkleProvider) Upgrade(ctx context.Context, item model.Item, dryRun bool) (model.UpgradeAction, error) {
 	targetURL := cmp.Or(item.DownloadURL, item.ReleaseURL)
-	action := model.UpgradeAction{ItemID: item.ID, Name: item.Name, Source: model.SourceSparkle, Mode: model.UpgradeManual, DryRun: dryRun}
+	action := model.UpgradeAction{
+		ItemID: item.ID,
+		Name:   item.Name,
+		Source: model.SourceSparkle,
+		Mode:   model.UpgradeManual,
+		DryRun: dryRun,
+	}
 	if targetURL == "" {
 		action.Message = "no download or release URL available; update inside the app"
 		return action, nil
 	}
-	return openSafeUpgradeURL(ctx, resolveRunner(p.RunFunc), action, targetURL,
-		"opened official download/release URL (v0.1 never overwrites /Applications/*.app)")
+	return openSafeUpgradeURL(
+		ctx,
+		resolveRunner(p.RunFunc),
+		action,
+		targetURL,
+		"opened official download/release URL (v0.1 never overwrites /Applications/*.app)",
+	)
 }
 
-func openSafeUpgradeURL(ctx context.Context, run func(context.Context, execx.Options, string, ...string) (execx.Result, error), action model.UpgradeAction, targetURL, okMsg string) (model.UpgradeAction, error) {
+func openSafeUpgradeURL(
+	ctx context.Context,
+	run CommandRunner,
+	action model.UpgradeAction,
+	targetURL, okMsg string,
+) (model.UpgradeAction, error) {
 	action.Opened = targetURL
 	if targetURL == "" {
 		return action, nil
@@ -156,16 +172,24 @@ func openSafeUpgradeURL(ctx context.Context, run func(context.Context, execx.Opt
 	if _, err := run(ctx, execx.Options{Timeout: 5 * time.Second}, "open", targetURL); err != nil {
 		return action, fmt.Errorf("open %s: %w", targetURL, err)
 	}
-	action.Executed, action.Message = true, okMsg
+	action.Executed = true
+	action.Message = okMsg
 	return action, nil
 }
 
 type SparkleEntry struct {
-	Title, Version, ShortVersion               string
-	MinimumSystemVersion, MaximumSystemVersion string
-	Channel, HardwareRequirements              string
-	ReleaseNotesLink, Link                     string
-	EnclosureURL, EnclosureOS, EdSignature     string
+	Title                string
+	Version              string // sparkle:version (build)
+	ShortVersion         string // sparkle:shortVersionString
+	MinimumSystemVersion string
+	MaximumSystemVersion string
+	Channel              string
+	HardwareRequirements string
+	ReleaseNotesLink     string
+	Link                 string
+	EnclosureURL         string
+	EnclosureOS          string
+	EdSignature          string
 }
 
 // ParseAppcast supports both Sparkle 1 (enclosure attributes) and Sparkle 2 (item child elements).

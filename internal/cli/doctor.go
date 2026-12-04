@@ -26,15 +26,39 @@ type ambiguousApp struct {
 }
 
 type doctorReport struct {
-	BrewOK, MASOK, NPMOK, GHOK, GHTokenInvalid, CatalogAvailable            bool
-	BrewVersion, MASVersion, NPMVersion, GHTokenSource, RateErr, CatalogErr string
-	RateLimit, RateRemaining, CatalogCount                                  int
-	TotalApps, BrewCaskApps, SparkleApps, RegistryApps, MASReceiptApps      int
-	AppleBuiltinApps, PinnedCount, CacheEntries                             int
-	CacheBytes                                                              int64
-	RateResetAt, CatalogGeneratedAt                                         time.Time
-	PermErrorApps, ParseErrorApps, UnrecognizedApps                         []appscan.AppBundle
-	AmbiguousApps                                                           []ambiguousApp
+	BrewOK         bool
+	BrewVersion    string
+	MASOK          bool
+	MASVersion     string
+	NPMOK          bool
+	NPMVersion     string
+	GHOK           bool
+	GHTokenSource  string
+	GHTokenInvalid bool
+	RateLimit      int
+	RateRemaining  int
+	RateResetAt    time.Time
+	RateErr        string
+
+	CatalogAvailable   bool
+	CatalogErr         string
+	CatalogGeneratedAt time.Time
+	CatalogCount       int
+
+	TotalApps        int
+	BrewCaskApps     int
+	SparkleApps      int
+	RegistryApps     int
+	MASReceiptApps   int
+	AppleBuiltinApps int
+	PermErrorApps    []appscan.AppBundle
+	ParseErrorApps   []appscan.AppBundle
+	AmbiguousApps    []ambiguousApp
+	UnrecognizedApps []appscan.AppBundle
+
+	PinnedCount  int
+	CacheEntries int
+	CacheBytes   int64
 }
 
 func runDoctor(ctx context.Context, args []string, configPath string, stdout, stderr io.Writer) int {
@@ -120,8 +144,10 @@ func collectDoctor(ctx context.Context, configPath string) doctorReport {
 			brewAppPaths[strings.ToLower(app.CanonicalPath)]
 		isSparkle := app.SUFeedURL != ""
 		isRegistry := !isMAS && !isBrew && !isSparkle && app.BundleID != "" && regBundleIDs[strings.ToLower(app.BundleID)]
+		isUnclaimed := !isMAS && !isBrew && !isSparkle && !isRegistry
+		isThirdParty := app.BundleID != "" && !strings.HasPrefix(strings.ToLower(app.BundleID), "com.apple.")
 		var ambig []string
-		if !isMAS && !isBrew && !isSparkle && !isRegistry && app.BundleID != "" && !strings.HasPrefix(strings.ToLower(app.BundleID), "com.apple.") && catalog.Available {
+		if isUnclaimed && isThirdParty && catalog.Available {
 			if _, cands, ok := catalog.Resolve(app); ok {
 				isRegistry = true
 			} else if len(cands) > 1 {

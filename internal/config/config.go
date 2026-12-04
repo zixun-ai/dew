@@ -45,12 +45,12 @@ func Save(path string, cfg Config) error {
 		return err
 	}
 	tmpName := tmp.Name()
-	if _, err = tmp.WriteString(FormatTOML(cfg)); err == nil {
-		err = tmp.Close()
-	} else {
+	if _, err := tmp.WriteString(FormatTOML(cfg)); err != nil {
 		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
 	}
-	if err != nil {
+	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpName)
 		return err
 	}
@@ -69,11 +69,19 @@ func (c Config) PinnedSet() map[string]bool {
 
 func (c *Config) Pin(name string) bool {
 	clean := strings.TrimSpace(name)
-	if clean == "" || slices.ContainsFunc(c.Pinned, func(s string) bool { return strings.EqualFold(s, clean) }) {
+	if clean == "" {
+		return false
+	}
+	exists := slices.ContainsFunc(c.Pinned, func(s string) bool {
+		return strings.EqualFold(s, clean)
+	})
+	if exists {
 		return false
 	}
 	c.Pinned = append(c.Pinned, clean)
-	slices.SortFunc(c.Pinned, func(a, b string) int { return cmp.Compare(strings.ToLower(a), strings.ToLower(b)) })
+	slices.SortFunc(c.Pinned, func(a, b string) int {
+		return cmp.Compare(strings.ToLower(a), strings.ToLower(b))
+	})
 	return true
 }
 
@@ -83,7 +91,9 @@ func (c *Config) Unpin(name string) bool {
 		return false
 	}
 	before := len(c.Pinned)
-	c.Pinned = slices.DeleteFunc(c.Pinned, func(s string) bool { return strings.EqualFold(s, clean) })
+	c.Pinned = slices.DeleteFunc(c.Pinned, func(s string) bool {
+		return strings.EqualFold(s, clean)
+	})
 	return len(c.Pinned) < before
 }
 

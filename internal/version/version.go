@@ -317,10 +317,17 @@ func CompareAppWithCask(shortVer, buildVer, caskVer string) (int, string, bool) 
 	ps, pb := Parse(shortVer), Parse(buildVer)
 
 	// 1) Direct build match: Office (16.115.3 / 16.115.26112915) or Google Earth Pro (7.3 / 7.3.7.1327).
-	if pb.Valid && len(pb.Core) == len(pc.Core) && len(pb.Core) >= 2 && pb.Core[0] == pc.Core[0] && pb.Core[1] == pc.Core[1] {
-		lastB, lastC := pb.Core[len(pb.Core)-1], pc.Core[len(pc.Core)-1]
-		useBuild := (shortVer != "" && strings.HasPrefix(buildVer, shortVer+".")) || !ps.Valid || len(ps.Core) < len(pc.Core) ||
-			(len(ps.Core) == len(pc.Core) && digitCount(lastB) == digitCount(lastC) && digitCount(ps.Core[len(ps.Core)-1]) != digitCount(lastC))
+	if pb.Valid && len(pb.Core) == len(pc.Core) && len(pb.Core) >= 2 &&
+		pb.Core[0] == pc.Core[0] && pb.Core[1] == pc.Core[1] {
+		lastB := pb.Core[len(pb.Core)-1]
+		lastC := pc.Core[len(pc.Core)-1]
+		sameLastScale := len(ps.Core) == len(pc.Core) &&
+			digitCount(lastB) == digitCount(lastC) &&
+			digitCount(ps.Core[len(ps.Core)-1]) != digitCount(lastC)
+		useBuild := (shortVer != "" && strings.HasPrefix(buildVer, shortVer+".")) ||
+			!ps.Valid ||
+			len(ps.Core) < len(pc.Core) ||
+			sameLastScale
 		if useBuild {
 			return Compare(buildVer, caskVer), buildVer, true
 		}

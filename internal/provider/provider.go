@@ -192,6 +192,8 @@ func detectMacOSVersion(ctx context.Context) string {
 	return strings.TrimSpace(string(res.Stdout))
 }
 
+type CommandRunner func(ctx context.Context, opts execx.Options, name string, args ...string) (execx.Result, error)
+
 func resolveLookPath(fn func(string) (string, bool)) func(string) (string, bool) {
 	if fn != nil {
 		return fn
@@ -199,7 +201,7 @@ func resolveLookPath(fn func(string) (string, bool)) func(string) (string, bool)
 	return execx.LookPath
 }
 
-func resolveRunner(fn func(context.Context, execx.Options, string, ...string) (execx.Result, error)) func(context.Context, execx.Options, string, ...string) (execx.Result, error) {
+func resolveRunner(fn CommandRunner) CommandRunner {
 	if fn != nil {
 		return fn
 	}
