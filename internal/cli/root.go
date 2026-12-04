@@ -25,7 +25,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "unpin":
 		return runUnpin(args[1:], "", stdout, stderr)
 	case "doctor":
-		return runDoctor(ctx, "", stdout, stderr)
+		return runDoctor(ctx, args[1:], "", stdout, stderr)
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return 0
@@ -40,15 +40,20 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprint(w, `dew — local-first, zero-telemetry macOS software update manager
+	fmt.Fprint(w, `dew — local-first, zero-telemetry macOS update checker and manager
 
 Usage:
-  dew check [--json] [--deps] [--include-prerelease] [--no-cache]
-  dew up [names...] [--all] [--dry-run] [--yes]
-  dew pin <name>
-  dew unpin <name>
-  dew doctor
-  dew version
+  dew <command> [flags]
+
+Commands:
+  check    Scan installed macOS apps and CLI tools for updates (read-only)
+  up       Preview and run upgrades for managed packages or open release links
+  pin      Freeze software so 'dew up' skips it (list pins when called with no name)
+  unpin    Remove a software entry from the pinned list
+  doctor   Inspect local tools, GitHub rate limit, and /Applications coverage
+  version  Print dew version
+
+Run 'dew <command> --help' for command-specific flags and examples.
 `)
 }
 

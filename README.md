@@ -1,0 +1,205 @@
+# Dew
+
+`dew` is a local-first, zero-telemetry macOS CLI software update checker and manager written in Go using only the standard library (`CGO_ENABLED=0`, single binary, GPL-3.0).
+
+It checks macOS GUI apps and developer/AI CLI tools in one pass, deduplicates overlapping sources, prints aligned terminal tables, and emits a stable `--json` report (`schema_version: 1`) for scripts, agents, or a future GUI client.
+
+## What It Checks
+
+| Source | Mechanism | Upgrade Mode (v0.1) |
+| --- | --- | --- |
+| `mas` | `mas list` + `mas outdated` (skipped if `mas` is not installed) | `auto` (`mas upgrade`) |
+| `brew-cask` | `brew info --json=v2 --installed` + `brew outdated --json=v2 --greedy` | `auto` (`brew upgrade --cask`) |
+| `brew-formula` | `brew info --json=v2 --installed` + `brew outdated --json=v2 --greedy` | `auto` (`brew upgrade`) |
+| `sparkle` | Scans `/Applications` & `~/Applications` `Info.plist` (`bplist00` + XML) and fetches each app's `SUFeedURL` (Sparkle 1 & 2) | `manual` (opens official download/release URL) |
+| `registry` | Embedded rules for AI/dev CLIs (`claude`, `codex`, `opencode`, `gemini`, etc.) via npm/GitHub Releases and unmanaged `.app` bundles via GitHub Releases or local Homebrew Cask catalog | `auto` for npm-global CLIs; `manual` for standalone apps/binaries |
+
+When the same software appears in multiple sources, `dew` merges duplicates using bundle ID, canonical `.app` path, and binary path under a fixed authority order:
+
+`mas` > `brew-cask` > `brew-formula` > `sparkle` > `registry`
+
+## Build From Source
+
+Requires Go 1.25+ on macOS. No third-party Go modules are downloaded.
+
+```bash
+CGO_ENABLED=0 go build -o ./dew ./cmd/dew
+```
+
+Run tests:
+
+```bash
+go vet ./...
+go test -race ./...
+```
+
+## Usage
+
+### `dew check`
+
+Read-only concurrent scan with local HTTP ETag / Last-Modified caching (`~/Library/Caches/dew/http/`). Outdated Homebrew dependency formulae are folded into one summary line by default; pass `--deps` to expand them. When `stdout` is a TTY, a single-line progress indicator updates on `stderr` and clears before printing results; pipes and `--json` emit nothing to `stderr`.
+
+```text
+$ ./dew check
+Homebrew Casks (6)
+  NAME              SOURCE              VERSION            STATUS
+  1Password CLI     brew-cask           2.32.0 → 2.43.0    outdated
+  calibre           brew-cask           9.12.0 → 9.19.0    outdated
+  CodexBar          brew-cask +sparkle  0.71.1 → 0.85.0    outdated
+  draw.io Desktop   brew-cask           32.4.1 → 32.7.4    outdated · auto_updates
+  Google Cloud CLI  brew-cask           561.0.0 → 594.0.1  outdated · auto_updates
+  Tailscale         brew-cask           1.98.5 → 1.104.7   outdated · auto_updates
+
+macOS Apps (Sparkle) (3)
+  NAME  SOURCE   VERSION                      STATUS
+  Dia   sparkle  1.59.0 → 1.60.1              manual · edDSA signed
+  Mole  sparkle  1.12.1 → 1.22.0              manual · edDSA signed
+  Rex   sparkle  1.0.0 (2256) → 1.0.0 (2275)  manual · edDSA signed
+
+Registry (Apps & CLIs) (17)
+  NAME                SOURCE    VERSION                         STATUS
+  Codex CLI           registry  0.167.0 → 0.174.0               outdated · npm global
+  Gemini CLI          registry  0.40.0 → 0.72.0                 outdated · npm global
+  Google Chrome       registry  158.0.8127.37 → 158.0.8127.108  manual · brew cask catalog
+  OpenCode            registry  1.18.32 → 1.19.6                outdated · npm global
+  QGIS                registry  3.44.15 → 3.44.16               manual
+  Visual Studio Code  registry  1.148.0 → 1.149.0               manual
+  WeChat              registry  4.2.0 → 4.2.1.12                manual · brew cask catalog
+  ...
+
+Homebrew Formulae (64)
+  NAME         SOURCE                  VERSION            STATUS
+  btop         brew-formula            1.4.6 → 1.4.8      outdated
+  ffmpeg       brew-formula            8.1.2_1 → 9.1      outdated
+  gh           brew-formula +registry  2.95.0 → 2.106.0   outdated
+  go           brew-formula            1.25.6 → 1.27.4    outdated
+  ...
+  + 52 dependency formulae outdated (run 'dew check --deps' to expand)
+
+note: mas: mas CLI not found (install via 'brew install mas' to check App Store updates)
+
+Scanned 149 items, 89 outdated
+```
+
+Flags:
+
+- `--json`: emit structured JSON (`schema_version: 1`, includes all items and `is_dependency`)
+- `--deps`: expand outdated dependency Homebrew formulae in table output
+- `--include-prerelease`: include beta, rc, nightly, and preview versions
+- `--no-cache`: bypass local HTTP ETag cache
+
+### `dew up`
+
+Previews the exact upgrade plan before executing anything. Pass `--dry-run` to inspect without making changes, or `--yes` to skip confirmation.
+
+```text
+$ ./dew up codexbar Mole opencode --dry-run
+Upgrade Plan
+  NAME      SOURCE     VERSION           MODE    ACTION
+  CodexBar  brew-cask  0.71.1 → 0.85.0   auto    brew upgrade --cask codexbar
+  Mole      sparkle    1.12.1 → 1.22.0   manual  open https://mole.fit/Mole-1.22.0.dmg
+  OpenCode  registry   1.18.32 → 1.19.6  auto    npm install -g opencode-ai@latest
+
+Safety note: v0.1 never overwrites /Applications/*.app; manual items only open official download/release links or print upgrade commands.
+
+Dry run complete — no changes were made.
+```
+
+### `dew pin` / `dew unpin`
+
+Freeze software names, package IDs, or bundle IDs in `~/.config/dew/config.toml` so `dew up` skips them.
+
+```bash
+dew pin CodexBar
+dew pin              # list currently pinned entries
+dew unpin CodexBar
+```
+
+### `dew doctor`
+
+Inspects local tools (`brew`, `mas`, `npm`), GitHub API rate-limit quota (reusing `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token`), `/Applications` plist readability and coverage, and local cache/config state.
+
+```text
+$ ./dew doctor
+Dew Doctor
+
+Tools
+  ✓ brew       Homebrew 7.0.18
+  ! mas        not installed (8 App Store apps detected; run 'brew install mas')
+  ✓ npm        v11.6.0
+
+GitHub API
+  ✓ authenticated via gh auth token (5000/5000 remaining, resets 18:32:21)
+
+Applications Coverage
+  ✓ scanned 53 bundles: 5 brew-cask, 6 sparkle, 27 registry, 8 app-store, 1 apple-builtin, 8 unrecognized
+  ✓ no permission errors reading /Applications Info.plist
+  ...
+
+Local State
+  ✓ config     /Users/xzx/.config/dew/config.toml (0 pinned)
+  ✓ http cache /Users/xzx/Library/Caches/dew/http (15 entries, 1.6 MiB)
+```
+
+## JSON Contract (`schema_version: 1`)
+
+```json
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-04T10:12:00Z",
+  "summary": {
+    "scanned": 149,
+    "outdated": 89,
+    "up_to_date": 60,
+    "pinned": 0,
+    "errors": 0
+  },
+  "items": [
+    {
+      "id": "brew-cask:codexbar",
+      "name": "CodexBar",
+      "source": "brew-cask",
+      "secondary_sources": ["sparkle"],
+      "package_id": "codexbar",
+      "bundle_id": "com.steipete.codexbar",
+      "app_path": "/Applications/CodexBar.app",
+      "current_version": "0.71.1",
+      "latest_version": "0.85.0",
+      "current_build": "163",
+      "status": "outdated",
+      "pinned": false,
+      "upgrade_mode": "auto"
+    }
+  ],
+  "providers": [
+    {
+      "source": "mas",
+      "available": false,
+      "skipped": "mas CLI not found (install via 'brew install mas' to check App Store updates)",
+      "duration_ms": 0
+    }
+  ]
+}
+```
+
+Fields are additive-only under `schema_version: 1`. Homebrew dependency formulae include `"is_dependency": true`.
+
+## Safety and Privacy Guarantees
+
+- **Zero telemetry**: no analytics or crash-reporting SDKs. Outbound HTTP requests are limited to each app's own `SUFeedURL`, `api.github.com`, and `registry.npmjs.org`. Local `brew` invocations pass `HOMEBREW_NO_AUTO_UPDATE=1`, `HOMEBREW_NO_ENV_HINTS=1`, and `HOMEBREW_NO_ANALYTICS=1`.
+- **Read-only `dew check`**: never modifies installed apps or package manager state.
+- **No direct `.app` overwrites (v0.1)**: `dew up` never deletes or overwrites `/Applications/*.app`. For Sparkle and GitHub Releases apps, it validates `http(s)` URLs and opens the official download/release page.
+- **Process-group isolation**: every external subprocess runs via `internal/execx` with `Setpgid: true` and an explicit timeout; cancellation kills `-pgid` to prevent orphan processes.
+
+## Measured Performance
+
+Measured on Apple Silicon macOS (`darwin/arm64`), Go 1.25.6, Homebrew 7.0.18, behind a local HTTPS proxy with authenticated `gh` token (`n = 3` runs per condition):
+
+| Snapshot | Scanned Items | Cold Cache Median (`n=3`) | Warm ETag Cache Median (`n=3`) |
+| --- | ---: | ---: | ---: |
+| Initial baseline (Phase 0) | 122 | 1,797.0 ms (`[3768.7, 1407.4, 1797.0]`) | 1,809.6 ms (`[1809.6, 1969.8, 1724.0]`) |
+| Current (`dew-opt`, +27 app rules) | 149 | 2,019.7 ms (`[2796.2, 1728.8, 2019.7]`) | 1,942.5 ms (`[2866.0, 1658.5, 1942.5]`) |
+
+## License
+
+[GPL-3.0](LICENSE)

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -17,6 +18,26 @@ import (
 func runUp(ctx context.Context, args []string, configPath string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("up", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprint(stderr, `Usage: dew up [names...] [flags]
+
+Preview an upgrade plan, confirm, and run safe upgrades. Auto-upgrades only
+managed packages (brew, mas, npm global). Standalone /Applications/*.app
+bundles are never overwritten; dew opens their official download/release URL.
+
+Flags:
+  --all                 Select all outdated, non-pinned items
+  --dry-run             Print the upgrade plan without making any changes
+  --yes                 Skip the interactive confirmation prompt
+  --include-prerelease  Include beta/rc/preview versions when scanning
+  --no-cache            Bypass local HTTP ETag cache
+
+Examples:
+  dew up codexbar opencode --dry-run
+  dew up --all --dry-run
+  dew up btop --yes
+`)
+	}
 
 	all := fs.Bool("all", false, "upgrade all outdated items")
 	dryRun := fs.Bool("dry-run", false, "preview upgrade plan without executing")
@@ -25,6 +46,9 @@ func runUp(ctx context.Context, args []string, configPath string, stdin io.Reade
 	noCache := fs.Bool("no-cache", false, "bypass local HTTP ETag cache")
 
 	if err := fs.Parse(reorderFlags(args)); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	targets := fs.Args()

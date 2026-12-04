@@ -143,21 +143,34 @@ func (p *RegistryProvider) Check(ctx context.Context, opts Options) (res Result)
 	}
 
 	var (
-		wg        sync.WaitGroup
-		mu        sync.Mutex
-		items     = make([]model.Item, 0, len(foundCLIs)+len(foundApps))
-		warnings  []string
-		sem       = make(chan struct{}, 6)
-		caskInfo  map[string]brewCatalogCask
-		caskErr   error
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		items    = make([]model.Item, 0, len(foundCLIs)+len(foundApps))
+		warnings []string
+		sem      = make(chan struct{}, 6)
 	)
 
-	// Fetch all matched brew_cask catalog entries in one batched local brew call.
+	// Run the batched local brew cask catalog lookup concurrently with npm/GitHub HTTP checks.
 	if len(caskTokens) > 0 {
-		caskInfo, caskErr = p.fetchBrewCaskCatalog(ctx, caskTokens)
-		if caskErr != nil {
-			warnings = append(warnings, fmt.Sprintf("brew cask catalog: %v", caskErr))
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			caskInfo, caskErr := p.fetchBrewCaskCatalog(ctx, caskTokens)
+			mu.Lock()
+			defer mu.Unlock()
+			if caskErr != nil {
+				warnings = append(warnings, fmt.Sprintf("brew cask catalog: %v", caskErr))
+				return
+			}
+			for _, d := range foundApps {
+				if d.rule.Upstream != "brew_cask" {
+					continue
+				}
+				if it, ok := buildBrewCatalogAppItem(d.rule, d.app, caskInfo); ok {
+					items = append(items, it)
+				}
+			}
+		}()
 	}
 
 	for _, d := range foundCLIs {
@@ -177,13 +190,6 @@ func (p *RegistryProvider) Check(ctx context.Context, opts Options) (res Result)
 	}
 	for _, d := range foundApps {
 		if d.rule.Upstream == "brew_cask" {
-			if caskErr == nil {
-				if it, ok := buildBrewCatalogAppItem(d.rule, d.app, caskInfo); ok {
-					mu.Lock()
-					items = append(items, it)
-					mu.Unlock()
-				}
-			}
 			continue
 		}
 		wg.Add(1)

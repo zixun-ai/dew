@@ -48,7 +48,19 @@ type doctorReport struct {
 	CacheBytes       int64
 }
 
-func runDoctor(ctx context.Context, configPath string, stdout, _ io.Writer) int {
+func runDoctor(ctx context.Context, args []string, configPath string, stdout, stderr io.Writer) int {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		fmt.Fprint(stderr, `Usage: dew doctor
+
+Check local package managers (brew, mas, npm), GitHub API rate-limit status,
+/Applications bundle coverage and plist permissions, and local config/cache state.
+`)
+		return 0
+	}
+	if len(args) > 0 {
+		fmt.Fprintf(stderr, "dew doctor: unexpected argument %q\n", args[0])
+		return 2
+	}
 	renderDoctor(stdout, collectDoctor(ctx, configPath), ansi{enabled: isTTY(stdout)})
 	return 0
 }

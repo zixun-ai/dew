@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -35,6 +36,24 @@ func newEngineWithConfig(configPath string) (*provider.Engine, string) {
 func runCheck(ctx context.Context, args []string, configPath string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprint(stderr, `Usage: dew check [flags]
+
+Read-only concurrent scan across Homebrew, Mac App Store (mas), Sparkle
+appcasts in /Applications, and curated CLI/app registry rules.
+
+Flags:
+  --json                Emit structured JSON report (schema_version: 1, includes dependencies)
+  --deps                Expand outdated dependency Homebrew formulae in table output
+  --include-prerelease  Include beta/rc/preview versions
+  --no-cache            Bypass local HTTP ETag cache (~/Library/Caches/dew/http)
+
+Examples:
+  dew check
+  dew check --deps
+  dew check --json | jq '.summary'
+`)
+	}
 
 	asJSON := fs.Bool("json", false, "output structured JSON report")
 	includePre := fs.Bool("include-prerelease", false, "include prerelease/beta versions")
@@ -42,6 +61,9 @@ func runCheck(ctx context.Context, args []string, configPath string, stdout, std
 	showDeps := fs.Bool("deps", false, "expand outdated dependency Homebrew formulae")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 

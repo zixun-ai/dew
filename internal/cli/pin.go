@@ -10,6 +10,19 @@ import (
 )
 
 func runPin(args []string, configPath string, stdout, stderr io.Writer) int {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		fmt.Fprint(stderr, `Usage: dew pin [name]
+
+Freeze a software entry in ~/.config/dew/config.toml so 'dew up' skips it.
+Matches by display name, package ID, bundle ID, or item ID (case-insensitive).
+When invoked with no arguments, prints all currently pinned entries.
+
+Examples:
+  dew pin
+  dew pin CodexBar
+`)
+		return 0
+	}
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "dew pin: %v\n", err)
@@ -46,6 +59,16 @@ func runPin(args []string, configPath string, stdout, stderr io.Writer) int {
 }
 
 func runUnpin(args []string, configPath string, stdout, stderr io.Writer) int {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		fmt.Fprint(stderr, `Usage: dew unpin <name>
+
+Remove a pinned software entry from ~/.config/dew/config.toml.
+
+Example:
+  dew unpin CodexBar
+`)
+		return 0
+	}
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, "Usage: dew unpin <name>")
 		return 2
