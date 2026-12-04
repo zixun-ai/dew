@@ -1,0 +1,69 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    env:
+      CGO_ENABLED: "0"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test -race -count=1 ./...
+
+      - name: build
+        run: |
+          go build -o ./dew ./cmd/dew
+          file ./dew
+          ./dew version
+
+      - name: dew check --json on a clean runner
+        run: |
+          ./dew check --json > check.json 2> check.stderr
+          test ! -s check.stderr || { cat check.stderr; exit 1; }
+          jq -e '.schema_version == 1' check.json
+          dup=$(jq -r '.items[].id' check.json | sort | uniq -d)
+          test -z "$dup" || { echo "duplicate ids: $dup"; exit 1; }
+          jq '.summary, [.providers[] | {source, available, skipped, duration_ms, warnings}]' check.json
+
+      - name: dew check (table)
+        run: ./dew check --deps
+
+      - name: dew doctor
+        run: ./dew doctor
+
+      - name: dew up --all --dry-run
+        run: ./dew up --all --dry-run
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dew-report-${{ matrix.os }}
+          path: check.json
+          if-no-files-found: ignore

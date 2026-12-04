@@ -18,6 +18,20 @@ When the same software appears in multiple sources, `dew` merges duplicates usin
 
 `mas` > `brew-cask` > `brew-formula` > `sparkle` > `registry`
 
+## How Dew Compares
+
+As of December 2026:
+
+| Tool | Kind | What it covers | How Dew differs |
+| --- | --- | --- | --- |
+| [MacUpdater](https://www.corecode.io/macupdater/) | GUI app | Apps across many sources, backed by the vendor's update database | Development stopped on 2026-01-01, and the vendor keeps its database server running only through 2026-12-31. Dew has no central database: it reads each source directly, so it keeps working without a vendor. |
+| [Updatest](https://www.producthunt.com/products/updatest) | GUI app | Homebrew, Mac App Store, Sparkle, Electron, GitHub Releases | The closest feature match, but it is a GUI. Dew is a CLI with a stable `--json` report for scripts, cron jobs, and agents. |
+| [Latest](https://github.com/mangerlahn/Latest) | Open-source GUI app | Sparkle and Mac App Store apps | Dew also covers Homebrew, npm-global CLIs, and unmanaged `.app` bundles matched by bundle ID against Homebrew's local cask data. |
+| [Topgrade](https://github.com/topgrade-rs/topgrade) | CLI | Runs every installed package manager's update and upgrade steps (`brew update && brew upgrade`, `npm update -g`, `mas`, …) | Topgrade upgrades everything in one go. `dew check` is read-only and never runs `brew update`, so you see what changed first and then upgrade selectively with `dew up`. Topgrade does not check Sparkle or unmanaged apps. |
+| `brew outdated --greedy`, `mas outdated`, `npm outdated -g` | CLI | One package manager each | Dew runs these checks together, removes duplicates across sources, and adds Sparkle feeds and unmanaged apps. |
+
+Pick Dew if you work in a terminal, want one read-only answer to "what is out of date on this Mac", or want an agent or script to consume that answer as JSON. Pick a GUI tool if you prefer clicking through updates.
+
 ## Build From Source
 
 Requires Go 1.25+ on macOS. No third-party Go modules are downloaded.
