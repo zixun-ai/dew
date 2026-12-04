@@ -12,7 +12,7 @@ It checks macOS GUI apps and developer/AI CLI tools in one pass, deduplicates ov
 | `brew-cask` | `brew info --json=v2 --installed` + `brew outdated --json=v2 --greedy` | `auto` (`brew upgrade --cask`) |
 | `brew-formula` | `brew info --json=v2 --installed` + `brew outdated --json=v2 --greedy` | `auto` (`brew upgrade`) |
 | `sparkle` | Scans `/Applications` & `~/Applications` `Info.plist` (`bplist00` + XML) and fetches each app's `SUFeedURL` (Sparkle 1 & 2) | `manual` (opens official download/release URL) |
-| `registry` | Embedded rules for AI/dev CLIs (`claude`, `codex`, `opencode`, `gemini`, etc.) via npm/GitHub Releases and unmanaged `.app` bundles via GitHub Releases or local Homebrew Cask catalog | `auto` for npm-global CLIs; `manual` for standalone apps/binaries |
+| `registry` | Embedded rules for AI/dev CLIs (`claude`, `codex`, `opencode`, `gemini`, etc.) via npm/GitHub Releases, GitHub Releases `.app` bundles, and generic exact bundle-ID matching against Homebrew's local cask payload (`packages.*.jws.json.payload`) | `auto` for npm-global CLIs; `manual` for standalone apps/binaries |
 
 When the same software appears in multiple sources, `dew` merges duplicates using bundle ID, canonical `.app` path, and binary path under a fixed authority order:
 
@@ -37,7 +37,7 @@ go test -race ./...
 
 ### `dew check`
 
-Read-only concurrent scan with local HTTP ETag / Last-Modified caching (`~/Library/Caches/dew/http/`). Outdated Homebrew dependency formulae are folded into one summary line by default; pass `--deps` to expand them. When `stdout` is a TTY, a single-line progress indicator updates on `stderr` and clears before printing results; pipes and `--json` emit nothing to `stderr`.
+Read-only concurrent scan with local HTTP caching under `~/Library/Caches/dew/http/` (5-minute freshness TTL with conditional ETag / Last-Modified revalidation after expiry). Outdated Homebrew dependency formulae are folded into one summary line by default; pass `--deps` to expand them. When `stdout` is a TTY, a single-line progress indicator updates on `stderr` and clears before printing results; pipes and `--json` emit nothing to `stderr`.
 
 ```text
 $ ./dew check
@@ -86,7 +86,7 @@ Flags:
 - `--json`: emit structured JSON (`schema_version: 1`, includes all items and `is_dependency`)
 - `--deps`: expand outdated dependency Homebrew formulae in table output
 - `--include-prerelease`: include beta, rc, nightly, and preview versions
-- `--no-cache`: bypass local HTTP ETag cache
+- `--no-cache`: bypass local HTTP TTL and ETag cache
 
 ### `dew up`
 
@@ -117,7 +117,7 @@ dew unpin CodexBar
 
 ### `dew doctor`
 
-Inspects local tools (`brew`, `mas`, `npm`), GitHub API rate-limit quota (reusing `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token`), `/Applications` plist readability and coverage, and local cache/config state.
+Inspects local tools (`brew`, `mas`, `npm`), GitHub API rate-limit quota (reusing `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token`), `/Applications` plist readability and coverage (including ambiguous multi-cask bundle-ID matches), local Homebrew cask payload freshness (warns if older than 7 days to run `brew update` manually), and local cache/config state.
 
 ```text
 $ ./dew doctor
@@ -193,12 +193,12 @@ Fields are additive-only under `schema_version: 1`. Homebrew dependency formulae
 
 ## Measured Performance
 
-Measured on Apple Silicon macOS (`darwin/arm64`), Go 1.25.6, Homebrew 7.0.18, behind a local HTTPS proxy with authenticated `gh` token (`n = 3` runs per condition):
+Measured on Apple Silicon macOS (`darwin/arm64`), Go 1.25.6, Homebrew 7.0.18, behind a local HTTPS proxy with authenticated `gh` token (`n = 10` runs per condition, 153 scanned items):
 
-| Snapshot | Scanned Items | Cold Cache Median (`n=3`) | Warm ETag Cache Median (`n=3`) |
-| --- | ---: | ---: | ---: |
-| Initial baseline (Phase 0) | 122 | 1,797.0 ms (`[3768.7, 1407.4, 1797.0]`) | 1,809.6 ms (`[1809.6, 1969.8, 1724.0]`) |
-| Current (`dew-opt`, +27 app rules) | 149 | 2,019.7 ms (`[2796.2, 1728.8, 2019.7]`) | 1,942.5 ms (`[2866.0, 1658.5, 1942.5]`) |
+| Snapshot | Cold Cache Median (`n=10`) | Warm Cache Median (`n=10`) | Warm Breakdown |
+| --- | ---: | ---: | --- |
+| Before Phase 3 (no TTL, serial `brew` & CLI probes) | 2,275.2 ms (`min 1,919.6`, `p90 3,750.2`) | 2,095.0 ms (`min 1,759.5`, `p90 2,942.0`) | `brew-cask` 1,043 ms, `sparkle` 1,336.5 ms, `registry` 2,052 ms |
+| After Phase 3 (5m TTL, parallel `brew` & CLI/HTTP) | 1,969.5 ms (`min 1,347.0`, `p90 3,543.0`) | 666.3 ms (`min 633.9`, `p90 684.5`) | `brew-cask` 645 ms, `registry` 511 ms, `sparkle` 13 ms (**3.14x faster**) |
 
 ## License
 
