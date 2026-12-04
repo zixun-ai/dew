@@ -71,7 +71,7 @@ go test -race ./...
 
 ### `dew check`
 
-Read-only concurrent scan with local HTTP caching under `~/Library/Caches/dew/http/` (5-minute freshness TTL with conditional ETag / Last-Modified revalidation after expiry). Each upstream lookup gets 12 seconds; a fast failure (connection reset, 5xx) is retried once. If a feed or API stays unreachable or too slow, `dew` reuses the last cached answer and says so in the item note or a `warn:` line instead of reporting an error. Outdated Homebrew dependency formulae are folded into one summary line by default; pass `--deps` to expand them. When `stdout` is a TTY, a single-line progress indicator updates on `stderr` and clears before printing results; pipes and `--json` emit nothing to `stderr`.
+Read-only concurrent scan with local HTTP caching under `~/Library/Caches/dew/http/` (5-minute freshness TTL with conditional ETag / Last-Modified revalidation after expiry). Each upstream lookup gets 12 seconds; a fast failure (connection reset, 5xx) is retried once. If a feed or API stays unreachable or too slow, `dew` reuses the last cached answer and says so in the item note or a `warn:` line instead of reporting an error. `mas outdated`, which queries the App Store and takes seconds, is cached for 5 minutes in `~/Library/Caches/dew/mas-outdated.json`; the entry is dropped as soon as `mas list` changes, so an app updated anywhere is rechecked. If `mas outdated` fails, App Store apps show as `error` rather than up to date. Outdated Homebrew dependency formulae are folded into one summary line by default; pass `--deps` to expand them. When `stdout` is a TTY, a single-line progress indicator updates on `stderr` and clears before printing results; pipes and `--json` emit nothing to `stderr`. If the scan is interrupted (Ctrl-C or SIGTERM), `dew` prints no report and exits with status 130, so scripts never read a partial result as complete.
 
 ```text
 $ ./dew check
@@ -120,7 +120,7 @@ Flags:
 - `--json`: emit structured JSON (`schema_version: 1`, includes all items and `is_dependency`)
 - `--deps`: expand outdated dependency Homebrew formulae in table output
 - `--include-prerelease`: include beta, rc, nightly, and preview versions
-- `--no-cache`: bypass the local HTTP cache entirely (no TTL, no ETag revalidation, no stale fallback)
+- `--no-cache`: bypass the local caches entirely (HTTP: no TTL, no ETag revalidation, no stale fallback; `mas outdated` always runs)
 
 ### `dew up`
 

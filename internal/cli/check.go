@@ -60,7 +60,7 @@ Flags:
   --json                Emit structured JSON report (schema_version: 1, includes dependencies)
   --deps                Expand outdated dependency Homebrew formulae in table output
   --include-prerelease  Include beta/rc/preview versions
-  --no-cache            Bypass local HTTP ETag cache (~/Library/Caches/dew/http)
+  --no-cache            Bypass local caches (~/Library/Caches/dew: HTTP feeds, mas outdated)
 
 Examples:
   dew check
@@ -71,7 +71,7 @@ Examples:
 
 	asJSON := fs.Bool("json", false, "output structured JSON report")
 	includePre := fs.Bool("include-prerelease", false, "include prerelease/beta versions")
-	noCache := fs.Bool("no-cache", false, "bypass local HTTP ETag cache")
+	noCache := fs.Bool("no-cache", false, "bypass local HTTP and mas caches")
 	showDeps := fs.Bool("deps", false, "expand outdated dependency Homebrew formulae")
 
 	if err := fs.Parse(args); err != nil {

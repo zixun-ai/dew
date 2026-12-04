@@ -30,7 +30,7 @@ Flags:
   --dry-run             Print the upgrade plan without making any changes
   --yes                 Skip the interactive confirmation prompt
   --include-prerelease  Include beta/rc/preview versions when scanning
-  --no-cache            Bypass local HTTP ETag cache
+  --no-cache            Bypass local caches (HTTP feeds, mas outdated)
 
 Examples:
   dew up codexbar opencode --dry-run
@@ -43,7 +43,7 @@ Examples:
 	dryRun := fs.Bool("dry-run", false, "preview upgrade plan without executing")
 	yes := fs.Bool("yes", false, "skip confirmation prompt")
 	includePre := fs.Bool("include-prerelease", false, "include prerelease versions when scanning")
-	noCache := fs.Bool("no-cache", false, "bypass local HTTP ETag cache")
+	noCache := fs.Bool("no-cache", false, "bypass local HTTP and mas caches")
 
 	if err := fs.Parse(reorderFlags(args)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

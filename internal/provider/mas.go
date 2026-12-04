@@ -3,13 +3,18 @@ package provider
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
 	"dew/internal/appscan"
+	"dew/internal/cache"
 	"dew/internal/execx"
 	"dew/internal/model"
 )
@@ -21,14 +26,25 @@ var (
 	masListRe = regexp.MustCompile(`^\s*(\d+)\s+(.+?)\s+\(([^()]+?)\)\s*$`)
 )
 
+// masOutdatedTTL matches the HTTP cache freshness window.
+const masOutdatedTTL = 5 * time.Minute
+
 type MASProvider struct {
-	Timeout      time.Duration
+	Timeout time.Duration
+	// CacheDir holds the cached `mas outdated` output, which takes seconds because it
+	// queries the App Store; "" disables the cache.
+	CacheDir     string
 	LookPathFunc func(string) (string, bool)
 	RunFunc      func(ctx context.Context, opts execx.Options, name string, args ...string) (execx.Result, error)
 }
 
 func NewMASProvider() *MASProvider {
-	return &MASProvider{Timeout: 20 * time.Second, LookPathFunc: execx.LookPath, RunFunc: execx.Run}
+	return &MASProvider{
+		Timeout:      20 * time.Second,
+		CacheDir:     filepath.Dir(cache.DefaultDir()),
+		LookPathFunc: execx.LookPath,
+		RunFunc:      execx.Run,
+	}
 }
 
 func (p *MASProvider) Name() model.Source { return model.SourceMAS }
@@ -51,12 +67,27 @@ func (p *MASProvider) Check(ctx context.Context, opts Options) (res Result) {
 	if listErr != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("mas list failed: %v", listErr))
 	}
-	outdatedOut, outdatedErr := run(ctx, runOpts, "mas", "outdated")
-	if outdatedErr != nil {
-		res.Warnings = append(res.Warnings, fmt.Sprintf("mas outdated failed: %v", outdatedErr))
+	// The cache is keyed on the `mas list` output, so installing, removing or updating
+	// any App Store app (from dew or anywhere else) invalidates it.
+	listKey := ""
+	if listErr == nil {
+		sum := sha256.Sum256(listOut.Stdout)
+		listKey = hex.EncodeToString(sum[:])
+	}
+	outdated, cached := p.loadOutdated(listKey, opts.NoCache)
+	var outdatedErr error
+	if !cached {
+		var out execx.Result
+		out, outdatedErr = run(ctx, runOpts, "mas", "outdated")
+		outdated = out.Stdout
+		if outdatedErr != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("mas outdated failed: %v", outdatedErr))
+		} else if listKey != "" {
+			p.saveOutdated(listKey, outdated)
+		}
 	}
 
-	res.Items = ParseMASOutput(listOut.Stdout, outdatedOut.Stdout, opts.Apps)
+	res.Items = ParseMASOutput(listOut.Stdout, outdated, opts.Apps)
 	if outdatedErr != nil {
 		markUnverified(res.Items, "update status unknown: mas outdated failed")
 	}
@@ -93,9 +124,61 @@ func (p *MASProvider) Upgrade(ctx context.Context, item model.Item, dryRun bool)
 	if err != nil {
 		return action, fmt.Errorf("%s failed: %w", cmdStr, err)
 	}
+	if p.CacheDir != "" {
+		_ = os.Remove(p.outdatedCachePath())
+	}
 	action.Executed = true
 	action.Message = "upgraded via mas"
 	return action, nil
+}
+
+type masOutdatedEntry struct {
+	ListSHA256 string    `json:"list_sha256"`
+	FetchedAt  time.Time `json:"fetched_at"`
+	Stdout     []byte    `json:"stdout"`
+}
+
+func (p *MASProvider) outdatedCachePath() string {
+	return filepath.Join(p.CacheDir, "mas-outdated.json")
+}
+
+// loadOutdated returns cached `mas outdated` output that is younger than
+// masOutdatedTTL and was recorded for the same `mas list` output.
+func (p *MASProvider) loadOutdated(listKey string, noCache bool) ([]byte, bool) {
+	if noCache || p.CacheDir == "" || listKey == "" {
+		return nil, false
+	}
+	data, err := os.ReadFile(p.outdatedCachePath())
+	if err != nil {
+		return nil, false
+	}
+	var e masOutdatedEntry
+	if json.Unmarshal(data, &e) != nil || e.ListSHA256 != listKey {
+		return nil, false
+	}
+	if age := time.Since(e.FetchedAt); age < 0 || age >= masOutdatedTTL {
+		return nil, false
+	}
+	return e.Stdout, true
+}
+
+// saveOutdated writes the entry atomically; a failed write only costs the next run a refetch.
+func (p *MASProvider) saveOutdated(listKey string, stdout []byte) {
+	if p.CacheDir == "" || os.MkdirAll(p.CacheDir, 0o755) != nil {
+		return
+	}
+	data, err := json.Marshal(masOutdatedEntry{ListSHA256: listKey, FetchedAt: time.Now(), Stdout: stdout})
+	if err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(p.CacheDir, ".tmp-mas-*")
+	if err != nil {
+		return
+	}
+	_, werr := tmp.Write(data)
+	if cerr := tmp.Close(); werr != nil || cerr != nil || os.Rename(tmp.Name(), p.outdatedCachePath()) != nil {
+		_ = os.Remove(tmp.Name())
+	}
 }
 
 func ParseMASOutput(listRaw, outdatedRaw []byte, apps []appscan.AppBundle) []model.Item {

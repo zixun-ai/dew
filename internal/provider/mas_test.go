@@ -2,8 +2,11 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"testing"
+	"time"
 
 	"dew/internal/appscan"
 	"dew/internal/execx"
@@ -80,4 +83,115 @@ func TestMASProviderMarksAppsUnknownWhenOutdatedFails(t *testing.T) {
 	if len(res.Warnings) == 0 {
 		t.Fatal("expected a provider warning for the failed 'mas outdated'")
 	}
+}
+
+// fakeMAS serves `mas list` from *list and counts `mas outdated` calls.
+type fakeMAS struct {
+	list          string
+	outdated      string
+	outdatedFails bool
+	outdatedCalls int
+}
+
+func (f *fakeMAS) provider(dir string) *MASProvider {
+	return &MASProvider{
+		CacheDir:     dir,
+		LookPathFunc: func(string) (string, bool) { return "/opt/homebrew/bin/mas", true },
+		RunFunc: func(_ context.Context, _ execx.Options, _ string, args ...string) (execx.Result, error) {
+			if args[0] == "list" {
+				return execx.Result{Stdout: []byte(f.list)}, nil
+			}
+			f.outdatedCalls++
+			if f.outdatedFails {
+				return execx.Result{ExitCode: 1}, errors.New("exit status 1")
+			}
+			return execx.Result{Stdout: []byte(f.outdated)}, nil
+		},
+	}
+}
+
+func statusOf(t *testing.T, res Result) model.Status {
+	t.Helper()
+	if len(res.Items) != 1 {
+		t.Fatalf("len(items) = %d, want 1", len(res.Items))
+	}
+	return res.Items[0].Status
+}
+
+func TestMASOutdatedCache(t *testing.T) {
+	const list = "682658836  GarageBand  (10.4.12)\n"
+	const outdated = "682658836 GarageBand (10.4.12 -> 10.4.15)\n"
+	ctx := context.Background()
+
+	t.Run("second run within TTL reuses the cached output", func(t *testing.T) {
+		f := &fakeMAS{list: list, outdated: outdated}
+		p := f.provider(t.TempDir())
+		for range 2 {
+			if got := statusOf(t, p.Check(ctx, Options{})); got != model.StatusOutdated {
+				t.Fatalf("status = %s, want outdated", got)
+			}
+		}
+		if f.outdatedCalls != 1 {
+			t.Fatalf("mas outdated ran %d times, want 1", f.outdatedCalls)
+		}
+	})
+
+	t.Run("a changed mas list invalidates the cache", func(t *testing.T) {
+		f := &fakeMAS{list: list, outdated: outdated}
+		p := f.provider(t.TempDir())
+		p.Check(ctx, Options{})
+		f.list, f.outdated = "682658836  GarageBand  (10.4.15)\n", ""
+		if got := statusOf(t, p.Check(ctx, Options{})); got != model.StatusUpToDate {
+			t.Fatalf("status after update = %s, want up_to_date", got)
+		}
+		if f.outdatedCalls != 2 {
+			t.Fatalf("mas outdated ran %d times, want 2", f.outdatedCalls)
+		}
+	})
+
+	t.Run("an expired entry is refetched", func(t *testing.T) {
+		f := &fakeMAS{list: list, outdated: outdated}
+		p := f.provider(t.TempDir())
+		p.Check(ctx, Options{})
+		old := time.Now().Add(-masOutdatedTTL - time.Second)
+		data, _ := os.ReadFile(p.outdatedCachePath())
+		var e masOutdatedEntry
+		if err := json.Unmarshal(data, &e); err != nil {
+			t.Fatal(err)
+		}
+		e.FetchedAt = old
+		data, _ = json.Marshal(e)
+		if err := os.WriteFile(p.outdatedCachePath(), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		p.Check(ctx, Options{})
+		if f.outdatedCalls != 2 {
+			t.Fatalf("mas outdated ran %d times, want 2", f.outdatedCalls)
+		}
+	})
+
+	t.Run("--no-cache always runs mas outdated", func(t *testing.T) {
+		f := &fakeMAS{list: list, outdated: outdated}
+		p := f.provider(t.TempDir())
+		p.Check(ctx, Options{})
+		p.Check(ctx, Options{NoCache: true})
+		if f.outdatedCalls != 2 {
+			t.Fatalf("mas outdated ran %d times, want 2", f.outdatedCalls)
+		}
+	})
+
+	t.Run("a failed run is never cached", func(t *testing.T) {
+		f := &fakeMAS{list: list, outdated: outdated, outdatedFails: true}
+		p := f.provider(t.TempDir())
+		if got := statusOf(t, p.Check(ctx, Options{})); got != model.StatusError {
+			t.Fatalf("status = %s, want error", got)
+		}
+		f.outdatedFails = false
+		if got := statusOf(t, p.Check(ctx, Options{})); got != model.StatusOutdated {
+			t.Fatalf("status after recovery = %s, want outdated", got)
+		}
+		if f.outdatedCalls != 2 {
+			t.Fatalf("mas outdated ran %d times, want 2", f.outdatedCalls)
+		}
+	})
 }
