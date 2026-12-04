@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -143,5 +144,54 @@ func TestRegistryProviderAppBundleGitHubAndBrewCatalog(t *testing.T) {
 	}
 	if gem := byID["registry:google-gemini"]; gem.Status != model.StatusUpToDate || gem.PackageID != "google-gemini" {
 		t.Fatalf("unexpected gemini: %+v", gem)
+	}
+}
+
+func TestBuildCatalogAppItemStaleCaskNote(t *testing.T) {
+	cases := []struct {
+		name string
+		app  appscan.AppBundle
+		cask CatalogCask
+		want string
+	}{
+		{
+			name: "Antigravity newer than cask",
+			app:  appscan.AppBundle{Name: "Antigravity", BundleID: "com.google.antigravity", ShortVersion: "2.38.0"},
+			cask: CatalogCask{Token: "antigravity", Version: "2.37.0,6712985268387840"},
+			want: "cask catalog has 2.37.0 (not newer)",
+		},
+		{
+			name: "Microsoft Outlook build newer than cask",
+			app:  appscan.AppBundle{Name: "Microsoft Outlook", BundleID: "com.microsoft.Outlook", ShortVersion: "16.115.3", BuildVersion: "16.115.26112915"},
+			cask: CatalogCask{Token: "microsoft-outlook", Version: "16.115.26110837"},
+			want: "cask catalog has 16.115.26110837 (not newer)",
+		},
+		{
+			name: "QQMusic newer than cask",
+			app:  appscan.AppBundle{Name: "QQMusic", BundleID: "com.tencent.QQMusicMac", ShortVersion: "11.11.1"},
+			cask: CatalogCask{Token: "qqmusic", Version: "11.11.0,01,hash"},
+			want: "cask catalog has 11.11.0 (not newer)",
+		},
+		{
+			name: "Incomparable version format stays up_to_date with note",
+			app:  appscan.AppBundle{Name: "OneDrive", BundleID: "com.microsoft.OneDrive", ShortVersion: "26.213.1101", BuildVersion: "999"},
+			cask: CatalogCask{Token: "onedrive", Version: "26.213.1101.0008"},
+			want: "cannot compare reliably",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			it, ok := buildCatalogAppItem(tc.app, tc.cask, false)
+			if !ok {
+				t.Fatal("expected item")
+			}
+			if it.Status != model.StatusUpToDate {
+				t.Fatalf("status = %s, want up_to_date", it.Status)
+			}
+			if !strings.Contains(it.Note, tc.want) {
+				t.Fatalf("note = %q, want substring %q", it.Note, tc.want)
+			}
+		})
 	}
 }

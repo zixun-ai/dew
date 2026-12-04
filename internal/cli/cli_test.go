@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"dew/internal/model"
 	"dew/internal/provider"
@@ -220,5 +221,29 @@ func TestProgressWriterOverwritesAndClears(t *testing.T) {
 		!strings.Contains(out, "\r\x1b[KScanning (1/2) — sparkle...") ||
 		!strings.HasSuffix(out, "\r\x1b[K") {
 		t.Fatalf("unexpected progress output: %q", out)
+	}
+}
+
+func TestRenderDoctorCaskStaleness(t *testing.T) {
+	now := time.Date(2026, 12, 4, 19, 0, 0, 0, time.UTC)
+
+	var freshBuf bytes.Buffer
+	renderDoctorAt(&freshBuf, doctorReport{
+		CatalogAvailable:   true,
+		CatalogCount:       7606,
+		CatalogGeneratedAt: now.Add(-48 * time.Hour),
+	}, ansi{enabled: false}, now)
+	if !strings.Contains(freshBuf.String(), "updated ") || strings.Contains(freshBuf.String(), "brew update") {
+		t.Fatalf("fresh catalog should show timestamp without brew update warning:\n%s", freshBuf.String())
+	}
+
+	var staleBuf bytes.Buffer
+	renderDoctorAt(&staleBuf, doctorReport{
+		CatalogAvailable:   true,
+		CatalogCount:       7606,
+		CatalogGeneratedAt: now.Add(-9 * 24 * time.Hour),
+	}, ansi{enabled: false}, now)
+	if !strings.Contains(staleBuf.String(), "brew update") || !strings.Contains(staleBuf.String(), "9d old") {
+		t.Fatalf("stale catalog (>7d) must warn user to run 'brew update':\n%s", staleBuf.String())
 	}
 }

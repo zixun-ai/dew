@@ -231,6 +231,8 @@ func buildCatalogAppItem(app appscan.AppBundle, cc CatalogCask, includePre bool)
 	switch {
 	case !comparable:
 		note = "brew cask catalog; version format mismatch (cannot compare reliably)"
+	case cmpVal > 0:
+		note = fmt.Sprintf("brew cask catalog; cask catalog has %s (not newer)", latestVer)
 	case cmpVal < 0:
 		// Do not suggest a prerelease cask version to a stable local install unless --include-prerelease.
 		if !includePre && version.IsPrerelease(latestVer) && !version.IsPrerelease(displayCur) {

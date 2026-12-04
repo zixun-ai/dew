@@ -207,6 +207,10 @@ func checkGitHubRateLimit(ctx context.Context, client *cache.Client, token strin
 }
 
 func renderDoctor(w io.Writer, r doctorReport, c ansi) {
+	renderDoctorAt(w, r, c, time.Now())
+}
+
+func renderDoctorAt(w io.Writer, r doctorReport, c ansi, now time.Time) {
 	okMark, warnMark, errMark := c.green("✓"), c.yellow("!"), c.red("✗")
 
 	fmt.Fprintln(w, c.bold("Dew Doctor"))
@@ -287,10 +291,16 @@ func renderDoctor(w io.Writer, r doctorReport, c ansi) {
 	}
 
 	fmt.Fprintf(w, "\n%s\n", c.bold("Local State"))
-	if r.CatalogAvailable {
-		fmt.Fprintf(w, "  %s cask data  %d casks loaded from local Homebrew payload\n", okMark, r.CatalogCount)
-	} else {
+	if !r.CatalogAvailable {
 		fmt.Fprintf(w, "  %s cask data  skipped (%s)\n", warnMark, r.CatalogErr)
+	} else if r.CatalogGeneratedAt.IsZero() {
+		fmt.Fprintf(w, "  %s cask data  %d casks loaded from local Homebrew payload\n", okMark, r.CatalogCount)
+	} else if age := now.Sub(r.CatalogGeneratedAt); age > 7*24*time.Hour {
+		fmt.Fprintf(w, "  %s cask data  %d casks, updated %s (%dd old; run 'brew update' manually)\n",
+			warnMark, r.CatalogCount, r.CatalogGeneratedAt.Local().Format("2006-01-02 15:04"), int(age.Hours()/24))
+	} else {
+		fmt.Fprintf(w, "  %s cask data  %d casks, updated %s\n",
+			okMark, r.CatalogCount, r.CatalogGeneratedAt.Local().Format("2006-01-02 15:04"))
 	}
 	fmt.Fprintf(w, "  %s config     %s (%d pinned)\n", okMark, config.DefaultPath(), r.PinnedCount)
 	fmt.Fprintf(w, "  %s http cache %s (%d entries, %s)\n", okMark, cache.DefaultDir(), r.CacheEntries, humanBytes(r.CacheBytes))
