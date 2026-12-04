@@ -67,3 +67,75 @@ func TestParseBrewJSONFixture(t *testing.T) {
 		t.Fatalf("abseil unexpected: %+v", ab)
 	}
 }
+
+func TestParseBrewJSONDowngradeNotMarkedOutdated(t *testing.T) {
+	infoRaw := []byte(`{
+		"formulae": [
+			{
+				"name": "netpbm",
+				"versions": {"stable": "10.86.51"},
+				"installed": [{"version": "11.02.30", "installed_on_request": false}],
+				"pinned": false,
+				"outdated": true
+			},
+			{
+				"name": "openssl@3",
+				"versions": {"stable": "3.5.10"},
+				"installed": [{"version": "3.6.3", "installed_on_request": false}],
+				"pinned": false,
+				"outdated": true
+			},
+			{
+				"name": "icu4c@78",
+				"versions": {"stable": "78.3_1"},
+				"installed": [{"version": "78.3", "installed_on_request": false}],
+				"pinned": false,
+				"outdated": true
+			}
+		],
+		"casks": [
+			{
+				"token": "demo-downgrade",
+				"name": ["Demo"],
+				"version": "1.0.0",
+				"installed": "2.0.0",
+				"outdated": true,
+				"artifacts": []
+			}
+		]
+	}`)
+	outdatedRaw := []byte(`{
+		"formulae": [
+			{"name": "netpbm", "installed_versions": ["11.02.30"], "current_version": "10.86.51", "pinned": false},
+			{"name": "openssl@3", "installed_versions": ["3.6.3"], "current_version": "3.5.10", "pinned": false},
+			{"name": "icu4c@78", "installed_versions": ["78.3"], "current_version": "78.3_1", "pinned": false}
+		],
+		"casks": [
+			{"name": "demo-downgrade", "installed_versions": ["2.0.0"], "current_version": "1.0.0", "pinned": false}
+		]
+	}`)
+
+	items, warnings, err := ParseBrewJSON(infoRaw, outdatedRaw, nil)
+	if err != nil || len(warnings) != 0 {
+		t.Fatalf("err=%v warnings=%v", err, warnings)
+	}
+	byID := map[string]model.Item{}
+	for _, it := range items {
+		byID[it.ID] = it
+	}
+
+	for _, id := range []string{"brew-formula:netpbm", "brew-formula:openssl@3", "brew-cask:demo-downgrade"} {
+		it := byID[id]
+		if it.Status == model.StatusOutdated {
+			t.Errorf("%s (%s -> %s) must not be marked outdated", id, it.CurrentVersion, it.LatestVersion)
+		}
+		if it.Note == "" {
+			t.Errorf("%s expected explanatory note when brew reports non-newer version", id)
+		}
+	}
+
+	icu := byID["brew-formula:icu4c@78"]
+	if icu.Status != model.StatusOutdated {
+		t.Errorf("icu4c@78 (78.3 -> 78.3_1) must stay outdated, got %+v", icu)
+	}
+}

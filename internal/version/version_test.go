@@ -25,6 +25,11 @@ func TestCompare(t *testing.T) {
 		{"compact prerelease vs release", "1.0.0rc1", "1.0.0", -1},
 		{"four segment apple build", "7043.0.93", "7043.1.2", -1},
 		{"current newer than candidate", "4.4.0", "4.3.3", 1},
+		{"brew revision bump from base", "78.3", "78.3_1", -1},
+		{"brew revision increment", "0.7.6_3", "0.7.6_4", -1},
+		{"brew revision base newer beats revision", "8.1.2_1", "9.1", -1},
+		{"brew downgrade netpbm", "11.02.30", "10.86.51", 1},
+		{"brew downgrade openssl", "3.6.3", "3.5.10", 1},
 	}
 
 	for _, tc := range tests {
@@ -44,6 +49,7 @@ func TestIsPrerelease(t *testing.T) {
 		{"1.2.3", false},
 		{"2026-05-14", false},
 		{"20260107.1", false},
+		{"78.3_1", false},
 		{"1.2.3-beta.1", true},
 		{"1.2.3-rc1", true},
 		{"1.2.3b2", true},

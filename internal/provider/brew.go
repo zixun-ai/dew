@@ -12,6 +12,7 @@ import (
 	"dew/internal/appscan"
 	"dew/internal/execx"
 	"dew/internal/model"
+	"dew/internal/version"
 )
 
 var brewEnv = []string{
@@ -264,6 +265,8 @@ func ParseBrewJSON(infoRaw, outdatedRaw []byte, apps []appscan.AppBundle) ([]mod
 		if c.AutoUpdates != nil && *c.AutoUpdates {
 			notes = append(notes, "auto_updates")
 		}
+		note := strings.Join(notes, ", ")
+		status, note = guardBrewDowngrade(status, curVer, latestVer, note)
 
 		items = append(items, model.Item{
 			ID:             "brew-cask:" + c.Token,
@@ -279,7 +282,7 @@ func ParseBrewJSON(infoRaw, outdatedRaw []byte, apps []appscan.AppBundle) ([]mod
 			Status:         status,
 			Pinned:         pinned,
 			UpgradeMode:    model.UpgradeAuto,
-			Note:           strings.Join(notes, ", "),
+			Note:           note,
 		})
 	}
 
@@ -326,6 +329,7 @@ func ParseBrewJSON(infoRaw, outdatedRaw []byte, apps []appscan.AppBundle) ([]mod
 		} else if !onRequest {
 			note = "dependency"
 		}
+		status, note = guardBrewDowngrade(status, curVer, latestVer, note)
 
 		items = append(items, model.Item{
 			ID:             "brew-formula:" + f.Name,
@@ -342,6 +346,19 @@ func ParseBrewJSON(infoRaw, outdatedRaw []byte, apps []appscan.AppBundle) ([]mod
 	}
 
 	return items, warnings, nil
+}
+
+func guardBrewDowngrade(status model.Status, curVer, latestVer, note string) (model.Status, string) {
+	if status != model.StatusOutdated {
+		return status, note
+	}
+	if !version.Parse(curVer).Valid || !version.Parse(latestVer).Valid {
+		return status, note
+	}
+	if version.Compare(curVer, latestVer) >= 0 {
+		return model.StatusUpToDate, joinNote(note, fmt.Sprintf("brew reports %s (not newer)", latestVer))
+	}
+	return status, note
 }
 
 func extractCaskPaths(artifacts []map[string]json.RawMessage) (appPath, binPath string, quitIDs []string) {

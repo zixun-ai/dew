@@ -132,3 +132,50 @@ func TestWriteTableANSIAlignment(t *testing.T) {
 		t.Fatalf("columns misaligned with ANSI: header=%d row1=%d row2=%d\n%s", hPos, r1Pos, r2Pos, buf.String())
 	}
 }
+
+func TestVisibleWidthEastAsianAndEmoji(t *testing.T) {
+	tests := []struct {
+		s    string
+		want int
+	}{
+		{"CodexBar", 8},
+		{"微信", 4},
+		{"微信 WeChat", 11},
+		{"（测试）", 8},
+		{"🚀 Dew", 6},
+		{"\x1b[36m中文\x1b[0m", 4},
+		{"e\u0301", 1},
+	}
+	for _, tc := range tests {
+		if got := visibleWidth(tc.s); got != tc.want {
+			t.Errorf("visibleWidth(%q) = %d, want %d", tc.s, got, tc.want)
+		}
+	}
+}
+
+func TestWriteTableCJKAndEmojiAlignment(t *testing.T) {
+	var buf bytes.Buffer
+	c := ansi{enabled: false}
+	writeTable(&buf, "  ", []string{"NAME", "VERSION"}, [][]string{
+		{"CodexBar", "1.0.0"},
+		{"微信", "4.2.0"},
+		{"🚀 Dew", "0.1.0"},
+	}, c)
+	lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 lines, got %d", len(lines))
+	}
+	cellCol := func(line, needle string) int {
+		idx := strings.Index(line, needle)
+		if idx < 0 {
+			return -1
+		}
+		return visibleWidth(line[:idx])
+	}
+	wantCol := cellCol(lines[0], "VERSION")
+	for i, needle := range []string{"1.0.0", "4.2.0", "0.1.0"} {
+		if got := cellCol(lines[i+1], needle); got != wantCol {
+			t.Fatalf("row %d misaligned: col=%d want=%d\n%s", i+1, got, wantCol, buf.String())
+		}
+	}
+}

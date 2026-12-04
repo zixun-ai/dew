@@ -12,6 +12,7 @@ type Parsed struct {
 	Core         []int
 	Prerelease   []prePart
 	IsPrerelease bool
+	Revision     int
 	Build        string
 	Valid        bool
 }
@@ -26,6 +27,7 @@ type prePart struct {
 var (
 	parenBuildRe = regexp.MustCompile(`^(.+?)\s*\(([^()]+)\)\s*$`)
 	dateDashRe   = regexp.MustCompile(`^\d{4}-\d{1,2}-\d{1,2}(?:[.-]\d+)*$`)
+	brewRevRe    = regexp.MustCompile(`^(.+?)_(\d+)$`)
 	pureHexRe    = regexp.MustCompile(`^[0-9a-fA-F]{7,40}$`)
 	// Matches embedded letter prerelease markers like 1.2.3b1, 1.2.3rc2, 1.2.3a4
 	compactPreRe = regexp.MustCompile(`^(\d+)([a-zA-Z]+)(\d*)$`)
@@ -63,6 +65,14 @@ func Parse(raw string) Parsed {
 			p.Build = strings.TrimSpace(s[idx+1:])
 		}
 		s = s[:idx]
+	}
+
+	// Handle Homebrew revision suffixes like "78.3_1" or "0.7.6_4" before prerelease splitting.
+	if m := brewRevRe.FindStringSubmatch(s); m != nil {
+		if rev, err := strconv.Atoi(m[2]); err == nil {
+			p.Revision = rev
+			s = m[1]
+		}
 	}
 
 	// Handle pure ISO-style date versions like "2026-05-14" by turning dashes into dots.
@@ -277,6 +287,14 @@ func Compare(a, b string) int {
 		if cmp := comparePreParts(pa.Prerelease, pb.Prerelease); cmp != 0 {
 			return cmp
 		}
+	}
+
+	// Compare Homebrew rebuild revision (e.g. 78.3 < 78.3_1 < 78.3_2).
+	if pa.Revision != pb.Revision {
+		if pa.Revision < pb.Revision {
+			return -1
+		}
+		return 1
 	}
 
 	// If both carried parenthesized/explicit numeric builds and core+pre matched, compare builds.
