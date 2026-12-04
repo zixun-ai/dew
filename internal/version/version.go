@@ -59,8 +59,13 @@ func Parse(raw string) Parsed {
 		s = s[1:]
 	}
 
-	// Strip SemVer "+build" suffix.
+	// Strip SemVer "+build" suffix or Homebrew Cask "short,build" suffix.
 	if idx := strings.IndexByte(s, '+'); idx >= 0 {
+		if p.Build == "" {
+			p.Build = strings.TrimSpace(s[idx+1:])
+		}
+		s = s[:idx]
+	} else if idx := strings.IndexByte(s, ','); idx > 0 {
 		if p.Build == "" {
 			p.Build = strings.TrimSpace(s[idx+1:])
 		}

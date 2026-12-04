@@ -6,6 +6,8 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +20,8 @@ import (
 )
 
 const sparkleConcurrency = 8
+
+var sparkleTitlePreRe = regexp.MustCompile(`(?i)\b(alpha|beta|nightly|canary|rc\d*)\b`)
 
 // SparkleProvider checks macOS .app bundles that publish a Sparkle SUFeedURL.
 type SparkleProvider struct {
@@ -179,6 +183,9 @@ func (p *SparkleProvider) Upgrade(ctx context.Context, item model.Item, dryRun b
 		action.Message = "no download or release URL available; update inside the app"
 		return action, nil
 	}
+	if !isSafeHTTPURL(targetURL) {
+		return action, fmt.Errorf("refusing to open non-http(s) URL: %q", targetURL)
+	}
 	if dryRun {
 		action.Message = "manual safe mode (v0.1): would open " + targetURL
 		return action, nil
@@ -241,6 +248,8 @@ func ParseAppcast(data []byte) ([]SparkleEntry, error) {
 				continue
 			}
 			switch local {
+			case "deltas":
+				_ = dec.Skip()
 			case "title":
 				cur.Title = readElementText(dec)
 			case "link":
@@ -264,6 +273,10 @@ func ParseAppcast(data []byte) ([]SparkleEntry, error) {
 			case "releasenoteslink":
 				cur.ReleaseNotesLink = strings.TrimSpace(readElementText(dec))
 			case "enclosure":
+				if cur.EnclosureURL != "" {
+					_ = dec.Skip()
+					continue
+				}
 				for _, attr := range t.Attr {
 					switch strings.ToLower(attr.Name.Local) {
 					case "url":
@@ -369,13 +382,15 @@ func isSparklePrerelease(e SparkleEntry) bool {
 	if version.IsPrerelease(e.ShortVersion) || version.IsPrerelease(e.Version) {
 		return true
 	}
-	lowTitle := strings.ToLower(e.Title)
-	for _, kw := range []string{"beta", "alpha", "nightly", "canary", "preview", " rc"} {
-		if strings.Contains(lowTitle, kw) {
-			return true
-		}
+	return sparkleTitlePreRe.MatchString(e.Title)
+}
+
+func isSafeHTTPURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
 	}
-	return false
+	return (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
 }
 
 func matchesArch(e SparkleEntry, arch string) bool {

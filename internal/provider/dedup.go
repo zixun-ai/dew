@@ -49,6 +49,7 @@ func deduplicateItems(items []model.Item) []model.Item {
 	var merged []model.Item
 	byBundle := make(map[string]int)
 	byAppPath := make(map[string]int)
+	byBinPath := make(map[string]int)
 	byBrewPkg := make(map[string]int)
 
 	register := func(idx int, it model.Item) {
@@ -57,6 +58,9 @@ func deduplicateItems(items []model.Item) []model.Item {
 		}
 		if it.AppPath != "" {
 			byAppPath[strings.ToLower(appscan.CanonicalPath(it.AppPath))] = idx
+		}
+		if it.BinaryPath != "" {
+			byBinPath[strings.ToLower(appscan.CanonicalPath(it.BinaryPath))] = idx
 		}
 		if (it.Source == model.SourceBrewFormula || it.Source == model.SourceBrewCask) && it.PackageID != "" {
 			byBrewPkg[strings.ToLower(it.PackageID)] = idx
@@ -80,7 +84,12 @@ func deduplicateItems(items []model.Item) []model.Item {
 			}
 		}
 
-		// Key 3: Registry CLI managed by Homebrew (lives in Homebrew prefix or matches formula name)
+		// Key 3: Exact binary path or Homebrew-managed CLI formula overlap
+		if matchIdx == -1 && cand.BinaryPath != "" {
+			if idx, ok := byBinPath[strings.ToLower(appscan.CanonicalPath(cand.BinaryPath))]; ok {
+				matchIdx = idx
+			}
+		}
 		if matchIdx == -1 && cand.Source == model.SourceRegistry {
 			if idx, ok := matchBrewCLI(cand, byBrewPkg); ok {
 				matchIdx = idx
@@ -102,23 +111,20 @@ func deduplicateItems(items []model.Item) []model.Item {
 }
 
 func matchBrewCLI(cand model.Item, byBrewPkg map[string]int) (int, bool) {
-	isHomebrewBin := isHomebrewPath(cand.BinaryPath)
+	if !isHomebrewPath(cand.BinaryPath) {
+		return -1, false
+	}
 	keys := []string{
 		strings.ToLower(cand.PackageID),
 		strings.ToLower(strings.TrimPrefix(cand.ID, "registry:")),
-	}
-	if cand.BinaryPath != "" {
-		keys = append(keys, strings.ToLower(filepath.Base(cand.BinaryPath)))
+		strings.ToLower(filepath.Base(cand.BinaryPath)),
 	}
 	for _, k := range keys {
 		if k == "" {
 			continue
 		}
 		if idx, ok := byBrewPkg[k]; ok {
-			// Merge when the binary is actually inside Homebrew OR matches the formula directly.
-			if isHomebrewBin || k == strings.ToLower(filepath.Base(cand.BinaryPath)) {
-				return idx, true
-			}
+			return idx, true
 		}
 	}
 	return -1, false
@@ -162,10 +168,8 @@ func mergePair(primary, secondary model.Item) model.Item {
 		primary.DownloadURL = secondary.DownloadURL
 	}
 
-	// Surface helpful note if primary is up_to_date while Sparkle reports a newer release.
 	if primary.Status == model.StatusUpToDate && secondary.Status == model.StatusOutdated && secondary.LatestVersion != "" {
-		extra := fmtNote(string(secondary.Source) + " reports " + secondary.LatestVersion)
-		primary.Note = joinNote(primary.Note, extra)
+		primary.Note = joinNote(primary.Note, string(secondary.Source)+" reports "+secondary.LatestVersion)
 	}
 
 	return primary
@@ -178,10 +182,6 @@ func containsSource(list []model.Source, s model.Source) bool {
 		}
 	}
 	return false
-}
-
-func fmtNote(s string) string {
-	return strings.TrimSpace(s)
 }
 
 func joinNote(a, b string) string {

@@ -30,6 +30,8 @@ func TestCompare(t *testing.T) {
 		{"brew revision base newer beats revision", "8.1.2_1", "9.1", -1},
 		{"brew downgrade netpbm", "11.02.30", "10.86.51", 1},
 		{"brew downgrade openssl", "3.6.3", "3.5.10", 1},
+		{"brew cask comma build numeric order", "2.1.0,900", "2.1.0,1000", -1},
+		{"brew cask comma short beats build", "2.1.0,9999", "2.2.0,1", -1},
 	}
 
 	for _, tc := range tests {
@@ -50,6 +52,7 @@ func TestIsPrerelease(t *testing.T) {
 		{"2026-05-14", false},
 		{"20260107.1", false},
 		{"78.3_1", false},
+		{"2.1.0,900", false},
 		{"1.2.3-beta.1", true},
 		{"1.2.3-rc1", true},
 		{"1.2.3b2", true},

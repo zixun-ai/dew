@@ -38,6 +38,9 @@ func Run(ctx context.Context, opts Options, name string, args ...string) (Result
 		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
 		defer cancel()
 	}
+	if err := ctx.Err(); err != nil {
+		return Result{ExitCode: -1}, fmt.Errorf("command %s canceled: %w", name, err)
+	}
 
 	start := time.Now()
 	cmd := exec.Command(name, args...)

@@ -370,6 +370,9 @@ func (p *RegistryProvider) Upgrade(ctx context.Context, item model.Item, dryRun 
 		return action, nil
 	}
 	if targetURL != "" {
+		if !isSafeHTTPURL(targetURL) {
+			return action, fmt.Errorf("refusing to open non-http(s) URL: %q", targetURL)
+		}
 		if _, err := runner(ctx, execx.Options{Timeout: 5 * time.Second}, "open", targetURL); err != nil {
 			return action, fmt.Errorf("open %s: %w", targetURL, err)
 		}

@@ -1,9 +1,13 @@
 package provider
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"dew/internal/execx"
+	"dew/internal/model"
 )
 
 func TestSparkleAppcastFixtureFiltering(t *testing.T) {
@@ -48,5 +52,60 @@ func TestSparkleAppcastFixtureFiltering(t *testing.T) {
 	bestOldOS, ok := SelectBestSparkleEntry(entries, "12.6", "arm64", false)
 	if !ok || bestOldOS.ShortVersion != "2.4.0" || bestOldOS.Version != "2400" {
 		t.Fatalf("macOS 12.6 best = %+v, want Sparkle 1 entry 2.4.0 (2400)", bestOldOS)
+	}
+}
+
+func TestSparkleDeltasDoNotOverwriteMainEnclosure(t *testing.T) {
+	xmlData := []byte(`<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <item>
+      <title>Version 2.0.0 - Alphabetical sort &amp; image preview fix</title>
+      <sparkle:version>200</sparkle:version>
+      <sparkle:shortVersionString>2.0.0</sparkle:shortVersionString>
+      <enclosure url="https://example.com/App-2.0.0.dmg" sparkle:os="macos" sparkle:edSignature="mainSig==" />
+      <sparkle:deltas>
+        <enclosure url="https://example.com/App-2.0.0-from-190.delta" sparkle:deltaFrom="190" sparkle:version="200" />
+      </sparkle:deltas>
+    </item>
+  </channel>
+</rss>`)
+
+	entries, err := ParseAppcast(xmlData)
+	if err != nil {
+		t.Fatalf("ParseAppcast: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("len(entries) = %d, want 1", len(entries))
+	}
+	if entries[0].EnclosureURL != "https://example.com/App-2.0.0.dmg" {
+		t.Fatalf("delta overwrote main enclosure URL: got %q", entries[0].EnclosureURL)
+	}
+	// Stable release mentioning "Alphabetical" and "preview" in title must NOT be misclassified as prerelease.
+	best, ok := SelectBestSparkleEntry(entries, "15.4", "arm64", false)
+	if !ok || best.ShortVersion != "2.0.0" {
+		t.Fatalf("stable release wrongly filtered as prerelease: ok=%v best=%+v", ok, best)
+	}
+}
+
+func TestSparkleUpgradeRejectsNonHTTPURL(t *testing.T) {
+	called := false
+	p := &SparkleProvider{
+		RunFunc: func(ctx context.Context, opts execx.Options, name string, args ...string) (execx.Result, error) {
+			called = true
+			return execx.Result{}, nil
+		},
+	}
+	_, err := p.Upgrade(context.Background(), model.Item{
+		ID:          "sparkle:evil",
+		Name:        "Evil",
+		Source:      model.SourceSparkle,
+		DownloadURL: "file:///Applications/Calculator.app",
+	}, false)
+	if err == nil {
+		t.Fatal("expected error for non-http(s) download URL, got nil")
+	}
+	if called {
+		t.Fatal("open must never be invoked for non-http(s) URL")
 	}
 }

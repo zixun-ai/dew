@@ -131,3 +131,31 @@ func TestDeduplicateCrossSource(t *testing.T) {
 		t.Fatal("expected sparkle:com.tw93.MoleApp to be preserved")
 	}
 }
+
+func TestDeduplicateDoesNotMergeNonHomebrewNPMCLI(t *testing.T) {
+	items := []model.Item{
+		{
+			ID:             "brew-formula:codex",
+			Name:           "codex",
+			Source:         model.SourceBrewFormula,
+			PackageID:      "codex",
+			CurrentVersion: "0.1.0",
+			LatestVersion:  "0.2.0",
+			Status:         model.StatusOutdated,
+		},
+		{
+			ID:             "registry:codex",
+			Name:           "Codex CLI",
+			Source:         model.SourceRegistry,
+			PackageID:      "@openai/codex",
+			BinaryPath:     "/Users/test/.nvm/versions/node/v24/lib/node_modules/@openai/codex/bin/codex",
+			CurrentVersion: "0.167.0",
+			LatestVersion:  "0.174.0",
+			Status:         model.StatusOutdated,
+		},
+	}
+	got := Deduplicate(items)
+	if len(got) != 2 {
+		t.Fatalf("non-Homebrew npm CLI must not merge into brew-formula: got %d items (%+v)", len(got), got)
+	}
+}
