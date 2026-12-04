@@ -1,10 +1,12 @@
 package execx
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -75,18 +77,23 @@ func TestRunCancelKillsNestedGrandchildProcessGroup(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Spawn a nested subshell that spawns a background sleep grandchild and prints its PID.
+	// Cancel only once the grandchild PID is printed: a fixed delay raced slow CI runners,
+	// where the nested shells had not started yet.
+	out := &lineSignal{line: make(chan struct{})}
 	go func() {
-		time.Sleep(150 * time.Millisecond)
+		select {
+		case <-out.line:
+		case <-time.After(5 * time.Second):
+		}
 		cancel()
 	}()
-	res, err := Run(ctx, Options{Timeout: 5 * time.Second},
+	_, err := Run(ctx, Options{Timeout: 10 * time.Second, Stdout: out},
 		"sh", "-c", `sh -c 'sleep 30 & echo $!; wait'`,
 	)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
-	pidStr := strings.TrimSpace(string(res.Stdout))
+	pidStr := strings.TrimSpace(out.String())
 	if pidStr == "" {
 		t.Fatal("expected grandchild pid on stdout")
 	}
@@ -105,4 +112,28 @@ func TestRunCancelKillsNestedGrandchildProcessGroup(t *testing.T) {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 		t.Fatalf("grandchild process %d survived context cancellation", pid)
 	}
+}
+
+// lineSignal records written output and closes line after the first newline.
+type lineSignal struct {
+	mu   sync.Mutex
+	buf  bytes.Buffer
+	line chan struct{}
+	once sync.Once
+}
+
+func (w *lineSignal) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n, err := w.buf.Write(p)
+	if bytes.IndexByte(w.buf.Bytes(), '\n') >= 0 {
+		w.once.Do(func() { close(w.line) })
+	}
+	return n, err
+}
+
+func (w *lineSignal) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
 }
