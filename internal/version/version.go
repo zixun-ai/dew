@@ -62,12 +62,16 @@ func Parse(raw string) Parsed {
 		}
 	}
 
-	// Extract Homebrew rebuild revision (e.g. "78.3_1") before prerelease splitting.
+	// Extract Homebrew rebuild revision (e.g. "78.3_1") and numeric underscore build suffixes ("7.0.0_260812_01").
 	if m := brewRevRe.FindStringSubmatch(s); m != nil {
 		if rev, err := strconv.Atoi(m[2]); err == nil {
 			p.Revision = rev
 			s = m[1]
 		}
+	}
+	if idx := strings.IndexByte(s, '_'); idx > 0 && isDigitsOrUnderscore(s[idx+1:]) {
+		p.Build = cmp.Or(p.Build, strings.ReplaceAll(s[idx+1:], "_", "."))
+		s = s[:idx]
 	}
 
 	if dateDashRe.MatchString(s) {
@@ -300,6 +304,80 @@ func CompareSparkle(curShort, curBuild, newShort, newBuild string) int {
 		return Compare(curBuild, newBuild)
 	}
 	return 0
+}
+
+// CompareAppWithCask compares a local macOS .app's (shortVer, buildVer) against a Homebrew Cask version.
+// Returns (cmp, displayCur, comparable). When comparable is false, callers must treat the app as up_to_date.
+func CompareAppWithCask(shortVer, buildVer, caskVer string) (int, string, bool) {
+	shortVer, buildVer, caskVer = strings.TrimSpace(shortVer), strings.TrimSpace(buildVer), strings.TrimSpace(caskVer)
+	pc := Parse(caskVer)
+	if !pc.Valid {
+		return 0, shortVer, false
+	}
+	ps, pb := Parse(shortVer), Parse(buildVer)
+
+	// 1) Direct build match: Office (16.115.3 / 16.115.26112915) or Google Earth Pro (7.3 / 7.3.7.1327).
+	if pb.Valid && len(pb.Core) == len(pc.Core) && len(pb.Core) >= 2 && pb.Core[0] == pc.Core[0] && pb.Core[1] == pc.Core[1] {
+		lastB, lastC := pb.Core[len(pb.Core)-1], pc.Core[len(pc.Core)-1]
+		useBuild := (shortVer != "" && strings.HasPrefix(buildVer, shortVer+".")) || !ps.Valid || len(ps.Core) < len(pc.Core) ||
+			(len(ps.Core) == len(pc.Core) && digitCount(lastB) == digitCount(lastC) && digitCount(ps.Core[len(ps.Core)-1]) != digitCount(lastC))
+		if useBuild {
+			return Compare(buildVer, caskVer), buildVer, true
+		}
+	}
+
+	// 2) Glued major+minor build: OneDrive (short=26.213.1101, build=26213.1101.0006 vs cask=26.213.1101.0008).
+	if pb.Valid && len(pc.Core) == len(pb.Core)+1 && len(pc.Core) >= 3 &&
+		strconv.Itoa(pc.Core[0])+strconv.Itoa(pc.Core[1]) == strconv.Itoa(pb.Core[0]) {
+		parts := []string{strconv.Itoa(pc.Core[0]), strconv.Itoa(pc.Core[1])}
+		for _, seg := range pb.Core[1:] {
+			parts = append(parts, strconv.Itoa(seg))
+		}
+		norm := strings.Join(parts, ".")
+		return Compare(norm, caskVer), norm, true
+	}
+
+	if !ps.Valid {
+		return 0, shortVer, false
+	}
+	// 3) Truncated ShortVersion guard: cask extends ShortVersion with extra segments and build couldn't align.
+	if len(pc.Core) > len(ps.Core) && len(ps.Core) > 0 && slicesEqual(ps.Core, pc.Core[:len(ps.Core)]) {
+		return 0, shortVer, false
+	}
+	return Compare(shortVer, caskVer), shortVer, true
+}
+
+func isDigitsOrUnderscore(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if (s[i] < '0' || s[i] > '9') && s[i] != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func slicesEqual(a, b []int) bool {
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func digitCount(n int) int {
+	if n < 0 {
+		n = -n
+	}
+	d := 1
+	for n >= 10 {
+		n /= 10
+		d++
+	}
+	return d
 }
 
 func MeetsMinOS(currentOS, minOS string) bool {

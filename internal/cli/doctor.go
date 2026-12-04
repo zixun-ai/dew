@@ -20,32 +20,21 @@ import (
 	"dew/internal/provider"
 )
 
+type ambiguousApp struct {
+	App        appscan.AppBundle
+	Candidates []string
+}
+
 type doctorReport struct {
-	BrewOK           bool
-	BrewVersion      string
-	MASOK            bool
-	MASVersion       string
-	NPMOK            bool
-	NPMVersion       string
-	GHOK             bool
-	GHTokenSource    string
-	GHTokenInvalid   bool
-	RateLimit        int
-	RateRemaining    int
-	RateResetAt      time.Time
-	RateErr          string
-	TotalApps        int
-	BrewCaskApps     int
-	SparkleApps      int
-	RegistryApps     int
-	MASReceiptApps   int
-	PermErrorApps    []appscan.AppBundle
-	ParseErrorApps   []appscan.AppBundle
-	UnrecognizedApps []appscan.AppBundle
-	AppleBuiltinApps int
-	PinnedCount      int
-	CacheEntries     int
-	CacheBytes       int64
+	BrewOK, MASOK, NPMOK, GHOK, GHTokenInvalid, CatalogAvailable            bool
+	BrewVersion, MASVersion, NPMVersion, GHTokenSource, RateErr, CatalogErr string
+	RateLimit, RateRemaining, CatalogCount                                  int
+	TotalApps, BrewCaskApps, SparkleApps, RegistryApps, MASReceiptApps      int
+	AppleBuiltinApps, PinnedCount, CacheEntries                             int
+	CacheBytes                                                              int64
+	RateResetAt, CatalogGeneratedAt                                         time.Time
+	PermErrorApps, ParseErrorApps, UnrecognizedApps                         []appscan.AppBundle
+	AmbiguousApps                                                           []ambiguousApp
 }
 
 func runDoctor(ctx context.Context, args []string, configPath string, stdout, stderr io.Writer) int {
@@ -115,6 +104,9 @@ func collectDoctor(ctx context.Context, configPath string) doctorReport {
 	}
 
 	regBundleIDs := provider.RegistryBundleIDs()
+	catalog := provider.LoadLocalCaskCatalog("")
+	rep.CatalogAvailable, rep.CatalogErr = catalog.Available, catalog.UnavailableReason
+	rep.CatalogGeneratedAt, rep.CatalogCount = catalog.GeneratedAt, len(catalog.Entries)
 
 	for _, app := range apps {
 		if app.PermissionErr != "" {
@@ -128,6 +120,14 @@ func collectDoctor(ctx context.Context, configPath string) doctorReport {
 			brewAppPaths[strings.ToLower(app.CanonicalPath)]
 		isSparkle := app.SUFeedURL != ""
 		isRegistry := !isMAS && !isBrew && !isSparkle && app.BundleID != "" && regBundleIDs[strings.ToLower(app.BundleID)]
+		var ambig []string
+		if !isMAS && !isBrew && !isSparkle && !isRegistry && app.BundleID != "" && !strings.HasPrefix(strings.ToLower(app.BundleID), "com.apple.") && catalog.Available {
+			if _, cands, ok := catalog.Resolve(app); ok {
+				isRegistry = true
+			} else if len(cands) > 1 {
+				ambig = cands
+			}
+		}
 
 		if isMAS {
 			rep.MASReceiptApps++
@@ -146,9 +146,17 @@ func collectDoctor(ctx context.Context, configPath string) doctorReport {
 				rep.AppleBuiltinApps++
 				continue
 			}
+			if len(ambig) > 1 {
+				rep.AmbiguousApps = append(rep.AmbiguousApps, ambiguousApp{App: app, Candidates: ambig})
+				continue
+			}
 			rep.UnrecognizedApps = append(rep.UnrecognizedApps, app)
 		}
 	}
+
+	slices.SortFunc(rep.AmbiguousApps, func(a, b ambiguousApp) int {
+		return cmp.Compare(strings.ToLower(a.App.Name), strings.ToLower(b.App.Name))
+	})
 
 	slices.SortFunc(rep.UnrecognizedApps, func(a, b appscan.AppBundle) int {
 		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
@@ -204,25 +212,20 @@ func renderDoctor(w io.Writer, r doctorReport, c ansi) {
 	fmt.Fprintln(w, c.bold("Dew Doctor"))
 
 	fmt.Fprintf(w, "\n%s\n", c.bold("Tools"))
-	if r.BrewOK {
-		fmt.Fprintf(w, "  %s brew       %s\n", okMark, r.BrewVersion)
-	} else {
-		fmt.Fprintf(w, "  %s brew       not found\n", warnMark)
-	}
-	if r.MASOK {
-		fmt.Fprintf(w, "  %s mas        %s\n", okMark, r.MASVersion)
-	} else {
-		hint := "not installed (install via 'brew install mas')"
-		if r.MASReceiptApps > 0 {
-			hint = fmt.Sprintf("not installed (%d App Store apps detected; run 'brew install mas')", r.MASReceiptApps)
+	printTool := func(name string, ok bool, detail, missing string) {
+		if ok {
+			fmt.Fprintf(w, "  %s %-10s %s\n", okMark, name, detail)
+		} else {
+			fmt.Fprintf(w, "  %s %-10s %s\n", warnMark, name, missing)
 		}
-		fmt.Fprintf(w, "  %s mas        %s\n", warnMark, hint)
 	}
-	if r.NPMOK {
-		fmt.Fprintf(w, "  %s npm        %s\n", okMark, r.NPMVersion)
-	} else {
-		fmt.Fprintf(w, "  %s npm        not found (npm global CLI upgrades unavailable)\n", warnMark)
+	printTool("brew", r.BrewOK, r.BrewVersion, "not found")
+	masMissing := "not installed (install via 'brew install mas')"
+	if r.MASReceiptApps > 0 {
+		masMissing = fmt.Sprintf("not installed (%d App Store apps detected; run 'brew install mas')", r.MASReceiptApps)
 	}
+	printTool("mas", r.MASOK, r.MASVersion, masMissing)
+	printTool("npm", r.NPMOK, r.NPMVersion, "not found (npm global CLI upgrades unavailable)")
 
 	fmt.Fprintf(w, "\n%s\n", c.bold("GitHub API"))
 	switch {
@@ -267,6 +270,14 @@ func renderDoctor(w io.Writer, r doctorReport, c ansi) {
 			fmt.Fprintf(w, "    - %s (%s)\n", a.Path, a.ParseErr)
 		}
 	}
+	if len(r.AmbiguousApps) > 0 {
+		fmt.Fprintf(w, "  %s ambiguous brew-cask matches (%d, skipped to avoid wrong binding):\n",
+			warnMark, len(r.AmbiguousApps))
+		for _, a := range r.AmbiguousApps {
+			fmt.Fprintf(w, "    - %s %s → candidates: %s\n",
+				a.App.Name, c.dim("("+a.App.BundleID+")"), strings.Join(a.Candidates, ", "))
+		}
+	}
 	if len(r.UnrecognizedApps) > 0 {
 		fmt.Fprintf(w, "  %s unrecognized third-party apps (%d, no brew-cask / sparkle / registry / App Store receipt):\n",
 			warnMark, len(r.UnrecognizedApps))
@@ -276,6 +287,11 @@ func renderDoctor(w io.Writer, r doctorReport, c ansi) {
 	}
 
 	fmt.Fprintf(w, "\n%s\n", c.bold("Local State"))
+	if r.CatalogAvailable {
+		fmt.Fprintf(w, "  %s cask data  %d casks loaded from local Homebrew payload\n", okMark, r.CatalogCount)
+	} else {
+		fmt.Fprintf(w, "  %s cask data  skipped (%s)\n", warnMark, r.CatalogErr)
+	}
 	fmt.Fprintf(w, "  %s config     %s (%d pinned)\n", okMark, config.DefaultPath(), r.PinnedCount)
 	fmt.Fprintf(w, "  %s http cache %s (%d entries, %s)\n", okMark, cache.DefaultDir(), r.CacheEntries, humanBytes(r.CacheBytes))
 }

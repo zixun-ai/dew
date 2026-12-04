@@ -91,7 +91,8 @@ func TestRegistryProviderAppBundleGitHubAndBrewCatalog(t *testing.T) {
 	}))
 	defer ghSrv.Close()
 
-	brewCalls := 0
+	runCalled := false
+	cat := loadFixtureCatalog(t)
 	p := &RegistryProvider{
 		Client:       cache.New(t.TempDir(), 5*time.Second),
 		GitHubAPIURL: ghSrv.URL,
@@ -104,34 +105,12 @@ func TestRegistryProviderAppBundleGitHubAndBrewCatalog(t *testing.T) {
 				Upstream:     "github_release",
 				Repo:         "qgis/QGIS",
 			},
-			{
-				ID:       "google-chrome",
-				Name:     "Google Chrome",
-				BundleID: "com.google.Chrome",
-				Upstream: "brew_cask",
-				Package:  "google-chrome",
-			},
-			{
-				ID:           "microsoft-word",
-				Name:         "Microsoft Word",
-				BundleID:     "com.microsoft.Word",
-				VersionField: "build",
-				Upstream:     "brew_cask",
-				Package:      "microsoft-word",
-			},
 		},
-		LookPathFunc: func(bin string) (string, bool) {
-			if bin == "brew" {
-				return "/opt/homebrew/bin/brew", true
-			}
-			return "", false
-		},
+		LoadCatalogFunc: func() CaskCatalog { return cat },
+		LookPathFunc:    func(string) (string, bool) { return "", false },
 		RunFunc: func(ctx context.Context, opts execx.Options, name string, args ...string) (execx.Result, error) {
-			brewCalls++
-			return execx.Result{Stdout: []byte(`{"casks":[
-				{"token":"google-chrome","version":"158.0.8127.108","homepage":"https://www.google.com/chrome/"},
-				{"token":"microsoft-word","version":"16.115.26112915","homepage":"https://www.microsoft.com/word"}
-			]}`)}, nil
+			runCalled = true
+			return execx.Result{}, nil
 		},
 	}
 
@@ -140,13 +119,14 @@ func TestRegistryProviderAppBundleGitHubAndBrewCatalog(t *testing.T) {
 			{Name: "QGIS", Path: "/Applications/QGIS.app", BundleID: "org.qgis.qgis3", ShortVersion: "3.44.15"},
 			{Name: "Google Chrome", Path: "/Applications/Google Chrome.app", BundleID: "com.google.Chrome", ShortVersion: "158.0.8127.37"},
 			{Name: "Microsoft Word", Path: "/Applications/Microsoft Word.app", BundleID: "com.microsoft.Word", ShortVersion: "16.115.3", BuildVersion: "16.115.26112915"},
+			{Name: "Gemini", Path: "/Applications/Gemini.app", BundleID: "com.google.GeminiMacOS", ShortVersion: "1.150.3.1601"},
 		},
 	})
-	if brewCalls != 1 {
-		t.Fatalf("expected 1 batched brew call, got %d", brewCalls)
+	if runCalled {
+		t.Fatal("generic cask catalog matching must not spawn any subprocess")
 	}
-	if len(res.Items) != 3 {
-		t.Fatalf("len(items) = %d, want 3", len(res.Items))
+	if len(res.Items) != 4 {
+		t.Fatalf("len(items) = %d, want 4", len(res.Items))
 	}
 	byID := map[string]model.Item{}
 	for _, it := range res.Items {
@@ -160,5 +140,8 @@ func TestRegistryProviderAppBundleGitHubAndBrewCatalog(t *testing.T) {
 	}
 	if mw := byID["registry:microsoft-word"]; mw.Status != model.StatusUpToDate {
 		t.Fatalf("unexpected word (build version should match up_to_date): %+v", mw)
+	}
+	if gem := byID["registry:google-gemini"]; gem.Status != model.StatusUpToDate || gem.PackageID != "google-gemini" {
+		t.Fatalf("unexpected gemini: %+v", gem)
 	}
 }

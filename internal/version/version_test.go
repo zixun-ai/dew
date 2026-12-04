@@ -53,6 +53,7 @@ func TestIsPrerelease(t *testing.T) {
 		{"20260107.1", false},
 		{"78.3_1", false},
 		{"2.1.0,900", false},
+		{"7.0.0_260812_01", false},
 		{"1.2.3-beta.1", true},
 		{"1.2.3-rc1", true},
 		{"1.2.3b2", true},
@@ -102,5 +103,33 @@ func TestMeetsMinOS(t *testing.T) {
 	}
 	if !MeetsMinOS("15.4", "") {
 		t.Fatal("empty minOS should always be satisfied")
+	}
+}
+
+func TestCompareAppWithCask(t *testing.T) {
+	tests := []struct {
+		name           string
+		short, build   string
+		cask           string
+		wantCmp        int
+		wantComparable bool
+	}{
+		{"OneDrive outdated glued build", "26.213.1101", "26213.1101.0006", "26.213.1101.0008", -1, true},
+		{"OneDrive already at latest cask version", "26.213.1101", "26213.1101.0008", "26.213.1101.0008", 0, true},
+		{"OneDrive unalignable build cannot compare", "26.213.1101", "999", "26.213.1101.0008", 0, false},
+		{"Microsoft Word up to date via build", "16.115.3", "16.115.26112915", "16.115.26112915", 0, true},
+		{"Microsoft Outlook newer than stale cask", "16.115.3", "16.115.26112915", "16.115.26110837", 1, true},
+		{"Google Earth Pro up to date via build", "7.3", "7.3.7.1327", "7.3.7.1327", 0, true},
+		{"WeChat outdated via short", "4.2.0", "270390", "4.2.1.12", -1, true},
+		{"Antigravity newer than stale cask", "2.38.0", "2.38.0", "2.37.0", 1, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cmpVal, _, ok := CompareAppWithCask(tc.short, tc.build, tc.cask)
+			if ok != tc.wantComparable || (ok && cmpVal != tc.wantCmp) {
+				t.Fatalf("CompareAppWithCask(%q, %q, %q) = (cmp=%d, ok=%v), want (cmp=%d, ok=%v)",
+					tc.short, tc.build, tc.cask, cmpVal, ok, tc.wantCmp, tc.wantComparable)
+			}
+		})
 	}
 }

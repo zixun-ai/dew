@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,23 +33,24 @@ type RegistryRule struct {
 	Name         string   `json:"name"`
 	Binary       string   `json:"binary,omitempty"`
 	BundleID     string   `json:"bundle_id,omitempty"`
-	VersionField string   `json:"version_field,omitempty"` // "short" (default) | "build"
 	VersionArgs  []string `json:"version_args,omitempty"`
 	VersionRegex string   `json:"version_regex,omitempty"`
-	Upstream     string   `json:"upstream"` // "npm" | "github_release" | "brew_cask"
+	Upstream     string   `json:"upstream"` // "npm" | "github_release"
 	Package      string   `json:"package,omitempty"`
 	Repo         string   `json:"repo,omitempty"`
 	UpgradeHint  string   `json:"upgrade_hint,omitempty"`
 }
 
 type RegistryProvider struct {
-	Client       *cache.Client
-	Rules        []RegistryRule
-	Timeout      time.Duration
-	NPMBaseURL   string
-	GitHubAPIURL string
-	LookPathFunc func(string) (string, bool)
-	RunFunc      func(ctx context.Context, opts execx.Options, name string, args ...string) (execx.Result, error)
+	Client          *cache.Client
+	Rules           []RegistryRule
+	Timeout         time.Duration
+	NPMBaseURL      string
+	GitHubAPIURL    string
+	BrewCacheDir    string
+	LoadCatalogFunc func() CaskCatalog
+	LookPathFunc    func(string) (string, bool)
+	RunFunc         func(ctx context.Context, opts execx.Options, name string, args ...string) (execx.Result, error)
 }
 
 func NewRegistryProvider(c *cache.Client) *RegistryProvider {
@@ -73,11 +75,8 @@ func LoadEmbeddedRules() ([]RegistryRule, error) {
 }
 
 func RegistryBundleIDs() map[string]bool {
-	rules, err := LoadEmbeddedRules()
-	if err != nil {
-		return nil
-	}
-	m := make(map[string]bool)
+	rules, _ := LoadEmbeddedRules()
+	m := make(map[string]bool, len(rules))
 	for _, r := range rules {
 		if r.BundleID != "" {
 			m[strings.ToLower(r.BundleID)] = true
@@ -101,39 +100,45 @@ func (p *RegistryProvider) Check(ctx context.Context, opts Options) (res Result)
 		}
 	}
 
-	type detectedCLI struct {
+	var foundCLIs []struct {
 		rule    RegistryRule
 		binPath string
 	}
-	type detectedApp struct {
+	var foundApps []struct {
 		rule RegistryRule
 		app  appscan.AppBundle
 	}
-	var (
-		foundCLIs  []detectedCLI
-		foundApps  []detectedApp
-		caskTokens []string
-		needGH     bool
-	)
+	claimedBinds, needGH := make(map[string]bool), false
 	for _, r := range p.Rules {
 		if r.Binary != "" {
 			if bin, ok := lookPath(r.Binary); ok {
-				foundCLIs = append(foundCLIs, detectedCLI{rule: r, binPath: bin})
+				foundCLIs = append(foundCLIs, struct {
+					rule    RegistryRule
+					binPath string
+				}{r, bin})
 				needGH = needGH || r.Upstream == "github_release"
 			}
 			continue
 		}
-		if r.BundleID != "" {
-			if app, ok := appByBundle[strings.ToLower(r.BundleID)]; ok {
-				foundApps = append(foundApps, detectedApp{rule: r, app: app})
+		if bid := strings.ToLower(r.BundleID); bid != "" {
+			if app, ok := appByBundle[bid]; ok {
+				foundApps = append(foundApps, struct {
+					rule RegistryRule
+					app  appscan.AppBundle
+				}{r, app})
+				claimedBinds[bid] = true
 				needGH = needGH || r.Upstream == "github_release"
-				if r.Upstream == "brew_cask" && r.Package != "" {
-					caskTokens = append(caskTokens, r.Package)
-				}
 			}
 		}
 	}
-	if len(foundCLIs) == 0 && len(foundApps) == 0 {
+
+	var catalogApps []appscan.AppBundle
+	for bid, app := range appByBundle {
+		if !claimedBinds[bid] && !strings.HasPrefix(bid, "com.apple.") {
+			catalogApps = append(catalogApps, app)
+		}
+	}
+	if len(foundCLIs) == 0 && len(foundApps) == 0 && len(catalogApps) == 0 {
 		return res
 	}
 
@@ -145,66 +150,51 @@ func (p *RegistryProvider) Check(ctx context.Context, opts Options) (res Result)
 	var (
 		wg       sync.WaitGroup
 		mu       sync.Mutex
-		items    = make([]model.Item, 0, len(foundCLIs)+len(foundApps))
+		items    = make([]model.Item, 0, len(foundCLIs)+len(foundApps)+len(catalogApps))
 		warnings []string
 		sem      = make(chan struct{}, 6)
 	)
 
-	// Run the batched local brew cask catalog lookup concurrently with npm/GitHub HTTP checks.
-	if len(caskTokens) > 0 {
+	// Generic bundle-ID matching against local Homebrew payload (zero subprocesses, zero network).
+	if len(catalogApps) > 0 {
+		cat := p.loadCatalog()
+		if cat.Available {
+			for _, app := range catalogApps {
+				if cc, _, ok := cat.Resolve(app); ok {
+					if it, ok := buildCatalogAppItem(app, cc, opts.IncludePrerelease); ok {
+						items = append(items, it)
+					}
+				}
+			}
+		}
+	}
+
+	runTask := func(fn func() (model.Item, string)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			caskInfo, caskErr := p.fetchBrewCaskCatalog(ctx, caskTokens)
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			it, warn := fn()
 			mu.Lock()
-			defer mu.Unlock()
-			if caskErr != nil {
-				warnings = append(warnings, fmt.Sprintf("brew cask catalog: %v", caskErr))
-				return
+			items = append(items, it)
+			if warn != "" {
+				warnings = append(warnings, warn)
 			}
-			for _, d := range foundApps {
-				if d.rule.Upstream != "brew_cask" {
-					continue
-				}
-				if it, ok := buildBrewCatalogAppItem(d.rule, d.app, caskInfo); ok {
-					items = append(items, it)
-				}
-			}
+			mu.Unlock()
 		}()
 	}
-
 	for _, d := range foundCLIs {
-		wg.Add(1)
-		go func(det detectedCLI) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			it, warn := p.checkOneCLI(ctx, det.rule, det.binPath, opts, ghToken, ghTokenSource)
-			mu.Lock()
-			items = append(items, it)
-			if warn != "" {
-				warnings = append(warnings, warn)
-			}
-			mu.Unlock()
-		}(d)
+		det := d
+		runTask(func() (model.Item, string) {
+			return p.checkOneCLI(ctx, det.rule, det.binPath, opts, ghToken, ghTokenSource)
+		})
 	}
 	for _, d := range foundApps {
-		if d.rule.Upstream == "brew_cask" {
-			continue
-		}
-		wg.Add(1)
-		go func(det detectedApp) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			it, warn := p.checkOneApp(ctx, det.rule, det.app, opts, ghToken, ghTokenSource)
-			mu.Lock()
-			items = append(items, it)
-			if warn != "" {
-				warnings = append(warnings, warn)
-			}
-			mu.Unlock()
-		}(d)
+		det := d
+		runTask(func() (model.Item, string) {
+			return p.checkOneApp(ctx, det.rule, det.app, opts, ghToken, ghTokenSource)
+		})
 	}
 	wg.Wait()
 
@@ -213,90 +203,58 @@ func (p *RegistryProvider) Check(ctx context.Context, opts Options) (res Result)
 	return res
 }
 
-type brewCatalogCask struct {
-	Token    string `json:"token"`
-	Version  string `json:"version"`
-	Homepage string `json:"homepage"`
+func (p *RegistryProvider) loadCatalog() CaskCatalog {
+	if p.LoadCatalogFunc != nil {
+		return p.LoadCatalogFunc()
+	}
+	return LoadLocalCaskCatalog(p.BrewCacheDir)
 }
 
-func (p *RegistryProvider) fetchBrewCaskCatalog(ctx context.Context, tokens []string) (map[string]brewCatalogCask, error) {
-	if _, ok := resolveLookPath(p.LookPathFunc)("brew"); !ok {
-		return nil, fmt.Errorf("brew CLI not found")
-	}
-	args := append([]string{"info", "--json=v2", "--cask"}, tokens...)
-	out, err := resolveRunner(p.RunFunc)(ctx, execx.Options{
-		Env:     brewEnv,
-		Timeout: resolveTimeout(p.Timeout, 15*time.Second),
-	}, "brew", args...)
-	if err != nil {
-		return nil, err
-	}
-	var payload struct {
-		Casks []brewCatalogCask `json:"casks"`
-	}
-	if err := json.Unmarshal(out.Stdout, &payload); err != nil {
-		return nil, err
-	}
-	m := make(map[string]brewCatalogCask, len(payload.Casks))
-	for _, c := range payload.Casks {
-		m[c.Token] = c
-	}
-	return m, nil
-}
-
-func buildBrewCatalogAppItem(rule RegistryRule, app appscan.AppBundle, catalog map[string]brewCatalogCask) (model.Item, bool) {
-	c, ok := catalog[rule.Package]
-	if !ok || c.Version == "" || strings.EqualFold(c.Version, "latest") {
-		return model.Item{}, false
-	}
-	curVer := appVersionForRule(app, rule)
-	if curVer == "" {
+func buildCatalogAppItem(app appscan.AppBundle, cc CatalogCask, includePre bool) (model.Item, bool) {
+	if cc.Version == "" || strings.EqualFold(cc.Version, "latest") {
 		return model.Item{}, false
 	}
 	// Homebrew Cask versions often append ",<build/hash>" metadata; strip for display and comparison.
-	latestVer, _, _ := strings.Cut(c.Version, ",")
+	latestVer, _, _ := strings.Cut(cc.Version, ",")
 	latestVer = strings.TrimSpace(latestVer)
-	status := model.StatusUpToDate
-	if version.Parse(curVer).Valid && version.Parse(latestVer).Valid && version.Compare(curVer, latestVer) < 0 {
-		status = model.StatusOutdated
+	if latestVer == "" {
+		return model.Item{}, false
 	}
+
+	cmpVal, displayCur, comparable := version.CompareAppWithCask(app.ShortVersion, app.BuildVersion, latestVer)
+	if displayCur == "" {
+		return model.Item{}, false
+	}
+
+	status := model.StatusUpToDate
+	note := "brew cask catalog"
+	switch {
+	case !comparable:
+		note = "brew cask catalog; version format mismatch (cannot compare reliably)"
+	case cmpVal < 0:
+		// Do not suggest a prerelease cask version to a stable local install unless --include-prerelease.
+		if !includePre && version.IsPrerelease(latestVer) && !version.IsPrerelease(displayCur) {
+			status = model.StatusUpToDate
+		} else {
+			status = model.StatusOutdated
+		}
+	}
+
 	return model.Item{
-		ID:             "registry:" + rule.ID,
-		Name:           cmp.Or(rule.Name, app.Name),
-		Source:         model.SourceRegistry,
-		PackageID:      rule.Package,
-		BundleID:       app.BundleID,
-		AppPath:        app.Path,
-		CurrentVersion: curVer,
-		LatestVersion:  latestVer,
-		CurrentBuild:   app.BuildVersion,
-		Status:         status,
-		UpgradeMode:    model.UpgradeManual,
-		ReleaseURL:     c.Homepage,
-		UpgradeHint:    cmp.Or(rule.UpgradeHint, c.Homepage),
-		Note:           "brew cask catalog",
+		ID: "registry:" + cc.Token, Name: app.Name, Source: model.SourceRegistry,
+		PackageID: cc.Token, BundleID: app.BundleID, AppPath: app.Path,
+		CurrentVersion: displayCur, LatestVersion: latestVer, CurrentBuild: app.BuildVersion,
+		Status: status, UpgradeMode: model.UpgradeManual,
+		ReleaseURL: cc.Homepage, UpgradeHint: cc.Homepage, Note: note,
 	}, true
 }
 
-func appVersionForRule(app appscan.AppBundle, rule RegistryRule) string {
-	if rule.VersionField == "build" {
-		return cmp.Or(app.BuildVersion, app.ShortVersion)
-	}
-	return cmp.Or(app.ShortVersion, app.BuildVersion)
-}
-
 func (p *RegistryProvider) checkOneApp(ctx context.Context, rule RegistryRule, app appscan.AppBundle, opts Options, ghToken, ghTokenSource string) (model.Item, string) {
-	curVer := appVersionForRule(app, rule)
+	curVer := cmp.Or(app.ShortVersion, app.BuildVersion)
 	item := model.Item{
-		ID:             "registry:" + rule.ID,
-		Name:           cmp.Or(rule.Name, app.Name),
-		Source:         model.SourceRegistry,
-		BundleID:       app.BundleID,
-		AppPath:        app.Path,
-		CurrentVersion: curVer,
-		CurrentBuild:   app.BuildVersion,
-		UpgradeMode:    model.UpgradeManual,
-		UpgradeHint:    rule.UpgradeHint,
+		ID: "registry:" + rule.ID, Name: cmp.Or(rule.Name, app.Name), Source: model.SourceRegistry,
+		BundleID: app.BundleID, AppPath: app.Path, CurrentVersion: curVer, CurrentBuild: app.BuildVersion,
+		UpgradeMode: model.UpgradeManual, UpgradeHint: rule.UpgradeHint,
 	}
 	if curVer == "" {
 		item.Status, item.Error = model.StatusError, "missing app version in Info.plist"
@@ -304,19 +262,8 @@ func (p *RegistryProvider) checkOneApp(ctx context.Context, rule RegistryRule, a
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, resolveTimeout(p.Timeout, 8*time.Second))
 	defer cancel()
-
 	latestVer, releaseURL, warn, err := p.fetchGitHubLatest(reqCtx, rule.Repo, rule.VersionRegex, opts.IncludePrerelease, opts.NoCache, ghToken, ghTokenSource)
-	if err != nil {
-		item.Status, item.Error = model.StatusError, err.Error()
-		return item, warn
-	}
-	item.LatestVersion, item.ReleaseURL = latestVer, releaseURL
-	if version.Compare(curVer, latestVer) < 0 {
-		item.Status = model.StatusOutdated
-	} else {
-		item.Status = model.StatusUpToDate
-	}
-	return item, warn
+	return finalizeRegistryItem(item, curVer, latestVer, releaseURL, err), warn
 }
 
 func (p *RegistryProvider) checkOneCLI(ctx context.Context, rule RegistryRule, binPath string, opts Options, ghToken, ghTokenSource string) (model.Item, string) {
@@ -324,31 +271,21 @@ func (p *RegistryProvider) checkOneCLI(ctx context.Context, rule RegistryRule, b
 	if realPath, err := filepath.EvalSymlinks(binPath); err == nil {
 		resolvedBin = realPath
 	}
-
 	item := model.Item{
-		ID:          "registry:" + rule.ID,
-		Name:        rule.Name,
-		Source:      model.SourceRegistry,
-		PackageID:   cmp.Or(rule.Package, rule.Binary),
-		BinaryPath:  resolvedBin,
-		UpgradeHint: rule.UpgradeHint,
-		UpgradeMode: model.UpgradeManual,
+		ID: "registry:" + rule.ID, Name: rule.Name, Source: model.SourceRegistry,
+		PackageID: cmp.Or(rule.Package, rule.Binary), BinaryPath: resolvedBin,
+		UpgradeHint: rule.UpgradeHint, UpgradeMode: model.UpgradeManual,
 	}
-
 	// Only auto-upgrade npm CLIs whose resolved binary lives inside global node_modules for that package.
 	if rule.Upstream == "npm" && isNPMManagedBinary(resolvedBin, rule.Package) {
-		item.UpgradeMode = model.UpgradeAuto
-		item.Note = "npm global"
+		item.UpgradeMode, item.Note = model.UpgradeAuto, "npm global"
 	}
-
 	vRes, vErr := resolveRunner(p.RunFunc)(ctx, execx.Options{Timeout: 4 * time.Second}, binPath, rule.VersionArgs...)
 	curVer := extractVersion(strings.TrimSpace(string(vRes.Stdout)+"\n"+string(vRes.Stderr)), rule.VersionRegex)
 	if curVer == "" {
-		item.Status = model.StatusError
+		item.Status, item.Error = model.StatusError, "could not parse version from CLI output"
 		if vErr != nil {
 			item.Error = fmt.Sprintf("version probe failed: %v", vErr)
-		} else {
-			item.Error = "could not parse version from CLI output"
 		}
 		return item, ""
 	}
@@ -356,7 +293,6 @@ func (p *RegistryProvider) checkOneCLI(ctx context.Context, rule RegistryRule, b
 
 	reqCtx, cancel := context.WithTimeout(ctx, resolveTimeout(p.Timeout, 8*time.Second))
 	defer cancel()
-
 	var latestVer, releaseURL, warn string
 	var err error
 	switch rule.Upstream {
@@ -367,18 +303,19 @@ func (p *RegistryProvider) checkOneCLI(ctx context.Context, rule RegistryRule, b
 	default:
 		err = fmt.Errorf("unknown upstream %q", rule.Upstream)
 	}
+	return finalizeRegistryItem(item, curVer, latestVer, releaseURL, err), warn
+}
+
+func finalizeRegistryItem(item model.Item, curVer, latestVer, releaseURL string, err error) model.Item {
 	if err != nil {
 		item.Status, item.Error = model.StatusError, err.Error()
-		return item, warn
+		return item
 	}
-
-	item.LatestVersion, item.ReleaseURL = latestVer, releaseURL
+	item.LatestVersion, item.ReleaseURL, item.Status = latestVer, releaseURL, model.StatusUpToDate
 	if version.Compare(curVer, latestVer) < 0 {
 		item.Status = model.StatusOutdated
-	} else {
-		item.Status = model.StatusUpToDate
 	}
-	return item, warn
+	return item
 }
 
 func (p *RegistryProvider) fetchNPMLatest(ctx context.Context, pkg string, includePre, noCache bool) (string, string, error) {
@@ -478,57 +415,30 @@ func normalizeTag(tag, pattern string) string {
 }
 
 func (p *RegistryProvider) Upgrade(ctx context.Context, item model.Item, dryRun bool) (model.UpgradeAction, error) {
-	action := model.UpgradeAction{
-		ItemID: item.ID, Name: item.Name, Source: model.SourceRegistry, Mode: item.UpgradeMode, DryRun: dryRun,
-	}
+	action := model.UpgradeAction{ItemID: item.ID, Name: item.Name, Source: model.SourceRegistry, Mode: item.UpgradeMode, DryRun: dryRun}
 	run := resolveRunner(p.RunFunc)
-
 	if item.UpgradeMode == model.UpgradeAuto && item.PackageID != "" {
 		pkgSpec := item.PackageID + "@latest"
-		cmdStr := "npm install -g " + pkgSpec
-		action.Command = cmdStr
+		action.Command = "npm install -g " + pkgSpec
 		if dryRun {
-			action.Message = "dry-run: would run " + cmdStr
+			action.Message = "dry-run: would run " + action.Command
 			return action, nil
 		}
-		_, err := run(ctx, execx.Options{
-			Timeout: 5 * time.Minute,
-			Stdout:  os.Stdout,
-			Stderr:  os.Stderr,
-		}, "npm", "install", "-g", pkgSpec)
-		if err != nil {
-			return action, fmt.Errorf("%s failed: %w", cmdStr, err)
+		if _, err := run(ctx, execx.Options{Timeout: 5 * time.Minute, Stdout: os.Stdout, Stderr: os.Stderr}, "npm", "install", "-g", pkgSpec); err != nil {
+			return action, fmt.Errorf("%s failed: %w", action.Command, err)
 		}
-		action.Executed = true
-		action.Message = "upgraded via npm global"
+		action.Executed, action.Message = true, "upgraded via npm global"
 		return action, nil
 	}
-
-	// Manual mode: never run arbitrary unmanaged installers; surface hint or open release URL.
+	// Manual mode: never run unmanaged installers; surface hint or open release URL.
 	if item.UpgradeHint != "" && !strings.HasPrefix(item.UpgradeHint, "http") {
 		action.Message = "manual upgrade recommended: " + item.UpgradeHint
 		return action, nil
 	}
-	targetURL := cmp.Or(item.ReleaseURL, item.UpgradeHint)
-	action.Opened = targetURL
-	if dryRun {
-		action.Message = "manual safe mode: would open " + targetURL
-		return action, nil
-	}
-	if targetURL != "" {
-		if !isSafeHTTPURL(targetURL) {
-			return action, fmt.Errorf("refusing to open non-http(s) URL: %q", targetURL)
-		}
-		if _, err := run(ctx, execx.Options{Timeout: 5 * time.Second}, "open", targetURL); err != nil {
-			return action, fmt.Errorf("open %s: %w", targetURL, err)
-		}
-		action.Executed = true
-		action.Message = "opened release URL"
-	}
-	return action, nil
+	return openSafeUpgradeURL(ctx, run, action, cmp.Or(item.ReleaseURL, item.UpgradeHint), "opened release URL")
 }
 
-func ResolveGitHubToken(ctx context.Context) (token, source string) {
+func ResolveGitHubToken(ctx context.Context) (string, string) {
 	for _, env := range []string{"GITHUB_TOKEN", "GH_TOKEN"} {
 		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
 			return v, env
@@ -537,12 +447,10 @@ func ResolveGitHubToken(ctx context.Context) (token, source string) {
 	if _, ok := execx.LookPath("gh"); !ok {
 		return "", ""
 	}
-	res, err := execx.Run(ctx, execx.Options{Timeout: 2 * time.Second}, "gh", "auth", "token")
-	if err != nil {
-		return "", ""
-	}
-	if tok := strings.TrimSpace(string(res.Stdout)); tok != "" {
-		return tok, "gh auth token"
+	if res, err := execx.Run(ctx, execx.Options{Timeout: 2 * time.Second}, "gh", "auth", "token"); err == nil {
+		if tok := strings.TrimSpace(string(res.Stdout)); tok != "" {
+			return tok, "gh auth token"
+		}
 	}
 	return "", ""
 }
@@ -566,16 +474,6 @@ func extractVersion(output, pattern string) string {
 }
 
 func dedupStrings(in []string) []string {
-	if len(in) <= 1 {
-		return in
-	}
-	seen := make(map[string]struct{}, len(in))
-	out := make([]string, 0, len(in))
-	for _, s := range in {
-		if _, ok := seen[s]; !ok {
-			seen[s] = struct{}{}
-			out = append(out, s)
-		}
-	}
-	return out
+	slices.Sort(in)
+	return slices.Compact(in)
 }
