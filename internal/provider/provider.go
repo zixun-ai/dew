@@ -1,9 +1,10 @@
 package provider
 
 import (
+	"cmp"
 	"context"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,7 +14,6 @@ import (
 	"dew/internal/model"
 )
 
-// Options holds shared scan inputs passed to every Provider.
 type Options struct {
 	IncludePrerelease bool
 	NoCache           bool
@@ -22,7 +22,6 @@ type Options struct {
 	Arch              string
 }
 
-// Result is returned by a single Provider.Check invocation.
 type Result struct {
 	Source    model.Source
 	Available bool
@@ -32,21 +31,28 @@ type Result struct {
 	Warnings  []string
 }
 
-// Provider decouples each update source (Homebrew, Sparkle, MAS, Registry).
 type Provider interface {
 	Name() model.Source
 	Check(ctx context.Context, opts Options) Result
 	Upgrade(ctx context.Context, item model.Item, dryRun bool) (model.UpgradeAction, error)
 }
 
-// Engine orchestrates concurrent provider checks, deduplication, and pinning.
 type Engine struct {
 	Providers []Provider
 	AppDirs   []string
 	Pinned    map[string]bool
 }
 
-// Check runs all providers concurrently and builds a canonical CheckReport.
+var (
+	sourceOrder = map[model.Source]int{
+		model.SourceMAS: 1, model.SourceBrewCask: 2, model.SourceSparkle: 3,
+		model.SourceRegistry: 4, model.SourceBrewFormula: 5,
+	}
+	statusOrder = map[model.Status]int{
+		model.StatusOutdated: 1, model.StatusPinned: 2, model.StatusError: 3, model.StatusUpToDate: 4,
+	}
+)
+
 func (e *Engine) Check(ctx context.Context, includePrerelease, noCache bool) model.CheckReport {
 	dirs := e.AppDirs
 	if len(dirs) == 0 {
@@ -69,12 +75,8 @@ func (e *Engine) Check(ctx context.Context, includePrerelease, noCache bool) mod
 			defer wg.Done()
 			start := time.Now()
 			res := prov.Check(ctx, opts)
-			if res.Source == "" {
-				res.Source = prov.Name()
-			}
-			if res.Duration == 0 {
-				res.Duration = time.Since(start)
-			}
+			res.Source = cmp.Or(res.Source, prov.Name())
+			res.Duration = cmp.Or(res.Duration, time.Since(start))
 			results[idx] = res
 		}(i, p)
 	}
@@ -106,7 +108,6 @@ func (e *Engine) Check(ctx context.Context, includePrerelease, noCache bool) mod
 	}
 }
 
-// FindProvider returns the registered provider for a given source.
 func (e *Engine) FindProvider(src model.Source) Provider {
 	for _, p := range e.Providers {
 		if p.Name() == src {
@@ -135,14 +136,8 @@ func applyPins(items []model.Item, pinned map[string]bool) {
 }
 
 func isPinned(it model.Item, pinned map[string]bool) bool {
-	candidates := []string{
-		strings.ToLower(it.ID),
-		strings.ToLower(it.Name),
-		strings.ToLower(it.PackageID),
-		strings.ToLower(it.BundleID),
-	}
-	for _, c := range candidates {
-		if c != "" && pinned[c] {
+	for _, c := range []string{it.ID, it.Name, it.PackageID, it.BundleID} {
+		if c != "" && pinned[strings.ToLower(c)] {
 			return true
 		}
 	}
@@ -150,8 +145,7 @@ func isPinned(it model.Item, pinned map[string]bool) bool {
 }
 
 func computeSummary(items []model.Item) model.Summary {
-	var s model.Summary
-	s.Scanned = len(items)
+	s := model.Summary{Scanned: len(items)}
 	for _, it := range items {
 		switch it.Status {
 		case model.StatusOutdated:
@@ -168,27 +162,12 @@ func computeSummary(items []model.Item) model.Summary {
 }
 
 func sortItems(items []model.Item) {
-	sourceOrder := map[model.Source]int{
-		model.SourceMAS:         1,
-		model.SourceBrewCask:    2,
-		model.SourceSparkle:     3,
-		model.SourceRegistry:    4,
-		model.SourceBrewFormula: 5,
-	}
-	statusOrder := map[model.Status]int{
-		model.StatusOutdated: 1,
-		model.StatusPinned:   2,
-		model.StatusError:    3,
-		model.StatusUpToDate: 4,
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if sourceOrder[items[i].Source] != sourceOrder[items[j].Source] {
-			return sourceOrder[items[i].Source] < sourceOrder[items[j].Source]
-		}
-		if statusOrder[items[i].Status] != statusOrder[items[j].Status] {
-			return statusOrder[items[i].Status] < statusOrder[items[j].Status]
-		}
-		return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
+	slices.SortFunc(items, func(a, b model.Item) int {
+		return cmp.Or(
+			cmp.Compare(sourceOrder[a.Source], sourceOrder[b.Source]),
+			cmp.Compare(statusOrder[a.Status], statusOrder[b.Status]),
+			cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)),
+		)
 	})
 }
 
@@ -200,7 +179,23 @@ func detectMacOSVersion(ctx context.Context) string {
 	return strings.TrimSpace(string(res.Stdout))
 }
 
-// Deduplicate merges duplicate items across sources.
-func Deduplicate(items []model.Item) []model.Item {
-	return deduplicateItems(items)
+func resolveLookPath(fn func(string) (string, bool)) func(string) (string, bool) {
+	if fn != nil {
+		return fn
+	}
+	return execx.LookPath
+}
+
+func resolveRunner(fn func(context.Context, execx.Options, string, ...string) (execx.Result, error)) func(context.Context, execx.Options, string, ...string) (execx.Result, error) {
+	if fn != nil {
+		return fn
+	}
+	return execx.Run
+}
+
+func resolveTimeout(d, def time.Duration) time.Duration {
+	if d > 0 {
+		return d
+	}
+	return def
 }

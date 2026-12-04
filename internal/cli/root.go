@@ -9,7 +9,6 @@ import (
 
 const Version = "0.1.0-dev"
 
-// Run dispatches CLI subcommands and returns a POSIX exit code.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		printUsage(stdout)
@@ -59,8 +58,5 @@ func isTTY(w io.Writer) bool {
 		return false
 	}
 	fi, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return (fi.Mode() & os.ModeCharDevice) != 0
+	return err == nil && (fi.Mode()&os.ModeCharDevice) != 0
 }

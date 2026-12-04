@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"strings"
@@ -32,7 +33,6 @@ func runPin(args []string, configPath string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Usage: dew pin <name>")
 		return 2
 	}
-
 	if !cfg.Pin(name) {
 		fmt.Fprintf(stdout, "%q is already pinned.\n", name)
 		return 0
@@ -41,7 +41,7 @@ func runPin(args []string, configPath string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dew pin: save config: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Pinned %q (%s)\n", name, displayConfigPath(configPath))
+	fmt.Fprintf(stdout, "Pinned %q (%s)\n", name, cmp.Or(configPath, config.DefaultPath()))
 	return 0
 }
 
@@ -65,13 +65,6 @@ func runUnpin(args []string, configPath string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dew unpin: save config: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Unpinned %q (%s)\n", name, displayConfigPath(configPath))
+	fmt.Fprintf(stdout, "Unpinned %q (%s)\n", name, cmp.Or(configPath, config.DefaultPath()))
 	return 0
-}
-
-func displayConfigPath(p string) string {
-	if p == "" {
-		return config.DefaultPath()
-	}
-	return p
 }

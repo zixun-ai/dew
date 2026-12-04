@@ -68,9 +68,9 @@ func TestIsPrerelease(t *testing.T) {
 
 func TestCompareSparkle(t *testing.T) {
 	tests := []struct {
-		name                             string
-		curShort, curBuild, newS, newB   string
-		want                             int
+		name                           string
+		curShort, curBuild, newS, newB string
+		want                           int
 	}{
 		{"same short same build", "4.4.0", "7152", "4.4.0", "7152", 0},
 		{"same short newer build", "1.0.0", "2256", "1.0.0", "2300", -1},

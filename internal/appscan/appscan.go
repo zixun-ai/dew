@@ -1,15 +1,15 @@
 package appscan
 
 import (
+	"cmp"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 )
 
-// AppBundle represents metadata parsed from a macOS .app bundle.
 type AppBundle struct {
 	Name          string `json:"name"`
 	Path          string `json:"path"`
@@ -24,7 +24,6 @@ type AppBundle struct {
 	ParseErr      string `json:"parse_err,omitempty"`
 }
 
-// DefaultDirs returns standard macOS application directories (/Applications and ~/Applications).
 func DefaultDirs() []string {
 	dirs := []string{"/Applications"}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -33,8 +32,6 @@ func DefaultDirs() []string {
 	return dirs
 }
 
-// Scan discovers .app bundles across the given directories (non-recursive top level,
-// matching standard macOS /Applications layout).
 func Scan(dirs []string) []AppBundle {
 	seen := make(map[string]struct{})
 	var apps []AppBundle
@@ -58,28 +55,24 @@ func Scan(dirs []string) []AppBundle {
 		}
 	}
 
-	sort.Slice(apps, func(i, j int) bool {
-		return strings.ToLower(apps[i].Name) < strings.ToLower(apps[j].Name)
+	slices.SortFunc(apps, func(a, b AppBundle) int {
+		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})
 	return apps
 }
 
-// InspectApp reads Info.plist and _MASReceipt metadata from a single .app bundle.
 func InspectApp(appPath string) AppBundle {
-	baseName := strings.TrimSuffix(filepath.Base(appPath), ".app")
 	app := AppBundle{
-		Name:          baseName,
+		Name:          strings.TrimSuffix(filepath.Base(appPath), ".app"),
 		Path:          appPath,
 		CanonicalPath: CanonicalPath(appPath),
 	}
 
-	receiptPath := filepath.Join(appPath, "Contents", "_MASReceipt", "receipt")
-	if _, err := os.Stat(receiptPath); err == nil {
+	if _, err := os.Stat(filepath.Join(appPath, "Contents", "_MASReceipt", "receipt")); err == nil {
 		app.HasMASReceipt = true
 	}
 
-	plistPath := filepath.Join(appPath, "Contents", "Info.plist")
-	data, err := os.ReadFile(plistPath)
+	data, err := os.ReadFile(filepath.Join(appPath, "Contents", "Info.plist"))
 	if err != nil {
 		if errors.Is(err, os.ErrPermission) {
 			app.PermissionErr = err.Error()
@@ -99,23 +92,18 @@ func InspectApp(appPath string) AppBundle {
 	app.ShortVersion = strVal(dict["CFBundleShortVersionString"])
 	app.BuildVersion = strVal(dict["CFBundleVersion"])
 	app.SUFeedURL = strings.TrimSpace(strVal(dict["SUFeedURL"]))
-	if strVal(dict["SUPublicEDKey"]) != "" {
-		app.HasPublicED = true
-	}
+	app.HasPublicED = strVal(dict["SUPublicEDKey"]) != ""
 
 	if dn := strVal(dict["CFBundleDisplayName"]); dn != "" {
 		app.Name = dn
-	} else if bn := strVal(dict["CFBundleName"]); bn != "" && len(bn) <= 40 {
-		// Prefer base folder name when CFBundleName looks like an internal target identifier.
-		if !strings.Contains(bn, ".") {
-			app.Name = bn
-		}
+	} else if bn := strVal(dict["CFBundleName"]); bn != "" && len(bn) <= 40 && !strings.Contains(bn, ".") {
+		// Skip dotted CFBundleName values that look like internal target identifiers.
+		app.Name = bn
 	}
 
 	return app
 }
 
-// CanonicalPath resolves symlinks and cleans a path for reliable cross-source matching.
 func CanonicalPath(p string) string {
 	clean := filepath.Clean(p)
 	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
@@ -129,7 +117,7 @@ func strVal(v any) string {
 	case string:
 		return x
 	case int64:
-		return fmt.Sprintf("%d", x)
+		return strconv.FormatInt(x, 10)
 	default:
 		return ""
 	}

@@ -1,11 +1,13 @@
 package provider
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"dew/internal/appscan"
+	"dew/internal/execx"
 	"dew/internal/model"
 )
 
@@ -137,5 +139,20 @@ func TestParseBrewJSONDowngradeNotMarkedOutdated(t *testing.T) {
 	icu := byID["brew-formula:icu4c@78"]
 	if icu.Status != model.StatusOutdated {
 		t.Errorf("icu4c@78 (78.3 -> 78.3_1) must stay outdated, got %+v", icu)
+	}
+}
+
+func TestBrewProviderSkipsWhenCLIMissing(t *testing.T) {
+	ran := false
+	p := &BrewProvider{
+		LookPathFunc: func(string) (string, bool) { return "", false },
+		RunFunc: func(context.Context, execx.Options, string, ...string) (execx.Result, error) {
+			ran = true
+			return execx.Result{}, nil
+		},
+	}
+	res := p.Check(context.Background(), Options{})
+	if res.Available || res.Skipped == "" || ran {
+		t.Fatalf("expected clean skip when brew missing: avail=%v skipped=%q ran=%v", res.Available, res.Skipped, ran)
 	}
 }

@@ -1,9 +1,11 @@
 package provider
 
 import (
+	"context"
 	"testing"
 
 	"dew/internal/appscan"
+	"dew/internal/execx"
 	"dew/internal/model"
 )
 
@@ -38,5 +40,20 @@ func TestParseMASOutput(t *testing.T) {
 	dev := byID["mas:640199958"]
 	if dev.Status != model.StatusUpToDate {
 		t.Fatalf("unexpected Developer item: %+v", dev)
+	}
+}
+
+func TestMASProviderSkipsWhenCLIMissing(t *testing.T) {
+	ran := false
+	p := &MASProvider{
+		LookPathFunc: func(string) (string, bool) { return "", false },
+		RunFunc: func(context.Context, execx.Options, string, ...string) (execx.Result, error) {
+			ran = true
+			return execx.Result{}, nil
+		},
+	}
+	res := p.Check(context.Background(), Options{})
+	if res.Available || res.Skipped == "" || ran {
+		t.Fatalf("expected clean skip when mas missing: avail=%v skipped=%q ran=%v", res.Available, res.Skipped, ran)
 	}
 }

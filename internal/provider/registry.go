@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -23,7 +24,8 @@ import (
 //go:embed rules.json
 var embeddedRulesJSON []byte
 
-// RegistryRule defines a curated AI/dev CLI check rule.
+var defaultVersionRe = regexp.MustCompile(`v?(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?)`)
+
 type RegistryRule struct {
 	ID           string   `json:"id"`
 	Name         string   `json:"name"`
@@ -36,7 +38,6 @@ type RegistryRule struct {
 	UpgradeHint  string   `json:"upgrade_hint,omitempty"`
 }
 
-// RegistryProvider checks curated AI CLIs and popular open-source tools via npm / GitHub Releases.
 type RegistryProvider struct {
 	Client       *cache.Client
 	Rules        []RegistryRule
@@ -65,28 +66,17 @@ func NewRegistryProvider(c *cache.Client) *RegistryProvider {
 
 func LoadEmbeddedRules() ([]RegistryRule, error) {
 	var rules []RegistryRule
-	if err := json.Unmarshal(embeddedRulesJSON, &rules); err != nil {
-		return nil, err
-	}
-	return rules, nil
+	return rules, json.Unmarshal(embeddedRulesJSON, &rules)
 }
 
-func (p *RegistryProvider) Name() model.Source {
-	return model.SourceRegistry
-}
+func (p *RegistryProvider) Name() model.Source { return model.SourceRegistry }
 
-func (p *RegistryProvider) Check(ctx context.Context, opts Options) Result {
+func (p *RegistryProvider) Check(ctx context.Context, opts Options) (res Result) {
 	start := time.Now()
-	res := Result{
-		Source:    model.SourceRegistry,
-		Available: true,
-	}
+	res = Result{Source: model.SourceRegistry, Available: true}
+	defer func() { res.Duration = time.Since(start) }()
 
-	lookPath := p.LookPathFunc
-	if lookPath == nil {
-		lookPath = execx.LookPath
-	}
-
+	lookPath := resolveLookPath(p.LookPathFunc)
 	type detected struct {
 		rule    RegistryRule
 		binPath string
@@ -98,7 +88,6 @@ func (p *RegistryProvider) Check(ctx context.Context, opts Options) Result {
 		}
 	}
 	if len(found) == 0 {
-		res.Duration = time.Since(start)
 		return res
 	}
 
@@ -111,14 +100,12 @@ func (p *RegistryProvider) Check(ctx context.Context, opts Options) Result {
 		warnings []string
 		sem      = make(chan struct{}, 6)
 	)
-
 	for _, d := range found {
 		wg.Add(1)
 		go func(det detected) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-
 			it, warn := p.checkOne(ctx, det.rule, det.binPath, opts, ghToken, ghTokenSource)
 			mu.Lock()
 			items = append(items, it)
@@ -132,7 +119,6 @@ func (p *RegistryProvider) Check(ctx context.Context, opts Options) Result {
 
 	res.Items = items
 	res.Warnings = dedupStrings(warnings)
-	res.Duration = time.Since(start)
 	return res
 }
 
@@ -146,55 +132,36 @@ func (p *RegistryProvider) checkOne(ctx context.Context, rule RegistryRule, binP
 		ID:          "registry:" + rule.ID,
 		Name:        rule.Name,
 		Source:      model.SourceRegistry,
-		PackageID:   rule.Package,
+		PackageID:   cmp.Or(rule.Package, rule.Binary),
 		BinaryPath:  resolvedBin,
 		UpgradeHint: rule.UpgradeHint,
 		UpgradeMode: model.UpgradeManual,
 	}
-	if item.PackageID == "" {
-		item.PackageID = rule.Binary
-	}
 
-	// Only mark npm packages as auto-upgradeable when the resolved binary actually
-	// lives inside a global node_modules tree for that package.
+	// Only auto-upgrade npm CLIs whose resolved binary lives inside global node_modules for that package.
 	if rule.Upstream == "npm" && isNPMManagedBinary(resolvedBin, rule.Package) {
 		item.UpgradeMode = model.UpgradeAuto
 		item.Note = "npm global"
 	}
 
-	runner := p.RunFunc
-	if runner == nil {
-		runner = execx.Run
-	}
-	vRes, vErr := runner(ctx, execx.Options{Timeout: 4 * time.Second}, binPath, rule.VersionArgs...)
-	combinedOut := strings.TrimSpace(string(vRes.Stdout) + "\n" + string(vRes.Stderr))
-	curVer := extractVersion(combinedOut, rule.VersionRegex)
-	if vErr != nil && curVer == "" {
-		item.Status = model.StatusError
-		item.Error = fmt.Sprintf("version probe failed: %v", vErr)
-		return item, ""
-	}
+	vRes, vErr := resolveRunner(p.RunFunc)(ctx, execx.Options{Timeout: 4 * time.Second}, binPath, rule.VersionArgs...)
+	curVer := extractVersion(strings.TrimSpace(string(vRes.Stdout)+"\n"+string(vRes.Stderr)), rule.VersionRegex)
 	if curVer == "" {
 		item.Status = model.StatusError
-		item.Error = "could not parse version from CLI output"
+		if vErr != nil {
+			item.Error = fmt.Sprintf("version probe failed: %v", vErr)
+		} else {
+			item.Error = "could not parse version from CLI output"
+		}
 		return item, ""
 	}
 	item.CurrentVersion = curVer
 
-	timeout := p.Timeout
-	if timeout <= 0 {
-		timeout = 8 * time.Second
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	reqCtx, cancel := context.WithTimeout(ctx, resolveTimeout(p.Timeout, 8*time.Second))
 	defer cancel()
 
-	var (
-		latestVer  string
-		releaseURL string
-		warn       string
-		err        error
-	)
-
+	var latestVer, releaseURL, warn string
+	var err error
 	switch rule.Upstream {
 	case "npm":
 		latestVer, releaseURL, err = p.fetchNPMLatest(reqCtx, rule.Package, opts.IncludePrerelease, opts.NoCache)
@@ -203,15 +170,12 @@ func (p *RegistryProvider) checkOne(ctx context.Context, rule RegistryRule, binP
 	default:
 		err = fmt.Errorf("unknown upstream %q", rule.Upstream)
 	}
-
 	if err != nil {
-		item.Status = model.StatusError
-		item.Error = err.Error()
+		item.Status, item.Error = model.StatusError, err.Error()
 		return item, warn
 	}
 
-	item.LatestVersion = latestVer
-	item.ReleaseURL = releaseURL
+	item.LatestVersion, item.ReleaseURL = latestVer, releaseURL
 	if version.Compare(curVer, latestVer) < 0 {
 		item.Status = model.StatusOutdated
 	} else {
@@ -221,16 +185,11 @@ func (p *RegistryProvider) checkOne(ctx context.Context, rule RegistryRule, binP
 }
 
 func (p *RegistryProvider) fetchNPMLatest(ctx context.Context, pkg string, includePre, noCache bool) (string, string, error) {
-	base := strings.TrimRight(p.NPMBaseURL, "/")
-	if base == "" {
-		base = "https://registry.npmjs.org"
-	}
-	// Use the tiny dist-tags endpoint (~100 bytes instead of multi-MiB full packument).
+	base := strings.TrimRight(cmp.Or(p.NPMBaseURL, "https://registry.npmjs.org"), "/")
+	// Use the tiny dist-tags endpoint (~100B instead of multi-MiB packument).
 	endpoint := base + "/-/package/" + url.PathEscape(pkg) + "/dist-tags"
 
-	res, err := p.Client.Get(ctx, endpoint, map[string]string{
-		"Accept": "application/json",
-	}, noCache)
+	res, err := p.Client.Get(ctx, endpoint, map[string]string{"Accept": "application/json"}, noCache)
 	if err != nil {
 		return "", "", fmt.Errorf("npm registry: %w", err)
 	}
@@ -255,18 +214,13 @@ func (p *RegistryProvider) fetchNPMLatest(ctx context.Context, pkg string, inclu
 }
 
 func (p *RegistryProvider) fetchGitHubLatest(ctx context.Context, repo string, includePre, noCache bool, token, tokenSource string) (string, string, string, error) {
-	base := strings.TrimRight(p.GitHubAPIURL, "/")
-	if base == "" {
-		base = "https://api.github.com"
-	}
+	base := strings.TrimRight(cmp.Or(p.GitHubAPIURL, "https://api.github.com"), "/")
 	endpoint := fmt.Sprintf("%s/repos/%s/releases/latest", base, repo)
 	if includePre {
 		endpoint = fmt.Sprintf("%s/repos/%s/releases?per_page=10", base, repo)
 	}
 
-	headers := map[string]string{
-		"Accept": "application/vnd.github+json",
-	}
+	headers := map[string]string{"Accept": "application/vnd.github+json"}
 	if token != "" {
 		headers["Authorization"] = "Bearer " + token
 	}
@@ -274,7 +228,7 @@ func (p *RegistryProvider) fetchGitHubLatest(ctx context.Context, repo string, i
 	res, err := p.Client.Get(ctx, endpoint, headers, noCache)
 	warn := ""
 	if err != nil && res.StatusCode == http.StatusUnauthorized && token != "" {
-		// Retry anonymously when a stale local gh token fails authentication.
+		// Retry anonymously when a stale local gh token fails auth.
 		delete(headers, "Authorization")
 		warn = fmt.Sprintf("GitHub token from %s rejected (401); retried anonymously", tokenSource)
 		res, err = p.Client.Get(ctx, endpoint, headers, noCache)
@@ -293,46 +247,33 @@ func (p *RegistryProvider) fetchGitHubLatest(ctx context.Context, repo string, i
 		Prerelease bool   `json:"prerelease"`
 	}
 
+	var best ghRelease
 	if !includePre {
-		var rel ghRelease
-		if err := json.Unmarshal(res.Body, &rel); err != nil {
+		if err := json.Unmarshal(res.Body, &best); err != nil {
 			return "", "", warn, fmt.Errorf("decode github release: %w", err)
 		}
-		return strings.TrimPrefix(strings.TrimPrefix(rel.TagName, "v"), "V"), rel.HTMLURL, warn, nil
-	}
-
-	var rels []ghRelease
-	if err := json.Unmarshal(res.Body, &rels); err != nil {
-		return "", "", warn, fmt.Errorf("decode github releases: %w", err)
-	}
-	var best ghRelease
-	for _, r := range rels {
-		if r.Draft || r.TagName == "" {
-			continue
+	} else {
+		var rels []ghRelease
+		if err := json.Unmarshal(res.Body, &rels); err != nil {
+			return "", "", warn, fmt.Errorf("decode github releases: %w", err)
 		}
-		if best.TagName == "" || version.Compare(best.TagName, r.TagName) < 0 {
-			best = r
+		for _, r := range rels {
+			if !r.Draft && r.TagName != "" && (best.TagName == "" || version.Compare(best.TagName, r.TagName) < 0) {
+				best = r
+			}
 		}
-	}
-	if best.TagName == "" {
-		return "", "", warn, fmt.Errorf("no releases found for %s", repo)
+		if best.TagName == "" {
+			return "", "", warn, fmt.Errorf("no releases found for %s", repo)
+		}
 	}
 	return strings.TrimPrefix(strings.TrimPrefix(best.TagName, "v"), "V"), best.HTMLURL, warn, nil
 }
 
 func (p *RegistryProvider) Upgrade(ctx context.Context, item model.Item, dryRun bool) (model.UpgradeAction, error) {
 	action := model.UpgradeAction{
-		ItemID: item.ID,
-		Name:   item.Name,
-		Source: model.SourceRegistry,
-		Mode:   item.UpgradeMode,
-		DryRun: dryRun,
+		ItemID: item.ID, Name: item.Name, Source: model.SourceRegistry, Mode: item.UpgradeMode, DryRun: dryRun,
 	}
-
-	runner := p.RunFunc
-	if runner == nil {
-		runner = execx.Run
-	}
+	run := resolveRunner(p.RunFunc)
 
 	if item.UpgradeMode == model.UpgradeAuto && item.PackageID != "" {
 		pkgSpec := item.PackageID + "@latest"
@@ -342,7 +283,7 @@ func (p *RegistryProvider) Upgrade(ctx context.Context, item model.Item, dryRun 
 			action.Message = "dry-run: would run " + cmdStr
 			return action, nil
 		}
-		_, err := runner(ctx, execx.Options{
+		_, err := run(ctx, execx.Options{
 			Timeout: 5 * time.Minute,
 			Stdout:  os.Stdout,
 			Stderr:  os.Stderr,
@@ -360,10 +301,7 @@ func (p *RegistryProvider) Upgrade(ctx context.Context, item model.Item, dryRun 
 		action.Message = "manual upgrade recommended: " + item.UpgradeHint
 		return action, nil
 	}
-	targetURL := item.ReleaseURL
-	if targetURL == "" {
-		targetURL = item.UpgradeHint
-	}
+	targetURL := cmp.Or(item.ReleaseURL, item.UpgradeHint)
 	action.Opened = targetURL
 	if dryRun {
 		action.Message = "manual safe mode: would open " + targetURL
@@ -373,7 +311,7 @@ func (p *RegistryProvider) Upgrade(ctx context.Context, item model.Item, dryRun 
 		if !isSafeHTTPURL(targetURL) {
 			return action, fmt.Errorf("refusing to open non-http(s) URL: %q", targetURL)
 		}
-		if _, err := runner(ctx, execx.Options{Timeout: 5 * time.Second}, "open", targetURL); err != nil {
+		if _, err := run(ctx, execx.Options{Timeout: 5 * time.Second}, "open", targetURL); err != nil {
 			return action, fmt.Errorf("open %s: %w", targetURL, err)
 		}
 		action.Executed = true
@@ -382,13 +320,11 @@ func (p *RegistryProvider) Upgrade(ctx context.Context, item model.Item, dryRun 
 	return action, nil
 }
 
-// ResolveGitHubToken checks GITHUB_TOKEN, GH_TOKEN, then `gh auth token`.
 func ResolveGitHubToken(ctx context.Context) (token, source string) {
-	if v := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); v != "" {
-		return v, "GITHUB_TOKEN"
-	}
-	if v := strings.TrimSpace(os.Getenv("GH_TOKEN")); v != "" {
-		return v, "GH_TOKEN"
+	for _, env := range []string{"GITHUB_TOKEN", "GH_TOKEN"} {
+		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
+			return v, env
+		}
 	}
 	if _, ok := execx.LookPath("gh"); !ok {
 		return "", ""
@@ -397,19 +333,14 @@ func ResolveGitHubToken(ctx context.Context) (token, source string) {
 	if err != nil {
 		return "", ""
 	}
-	tok := strings.TrimSpace(string(res.Stdout))
-	if tok == "" {
-		return "", ""
+	if tok := strings.TrimSpace(string(res.Stdout)); tok != "" {
+		return tok, "gh auth token"
 	}
-	return tok, "gh auth token"
+	return "", ""
 }
 
 func isNPMManagedBinary(resolvedPath, pkg string) bool {
-	if pkg == "" || resolvedPath == "" {
-		return false
-	}
-	slashed := filepath.ToSlash(resolvedPath)
-	return strings.Contains(slashed, "/node_modules/"+pkg+"/")
+	return pkg != "" && resolvedPath != "" && strings.Contains(filepath.ToSlash(resolvedPath), "/node_modules/"+pkg+"/")
 }
 
 func extractVersion(output, pattern string) string {
@@ -420,8 +351,7 @@ func extractVersion(output, pattern string) string {
 			}
 		}
 	}
-	re := regexp.MustCompile(`v?(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?)`)
-	if m := re.FindStringSubmatch(output); len(m) >= 2 {
+	if m := defaultVersionRe.FindStringSubmatch(output); len(m) >= 2 {
 		return strings.TrimSpace(m[1])
 	}
 	return ""
@@ -434,11 +364,10 @@ func dedupStrings(in []string) []string {
 	seen := make(map[string]struct{}, len(in))
 	out := make([]string, 0, len(in))
 	for _, s := range in {
-		if _, ok := seen[s]; ok {
-			continue
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			out = append(out, s)
 		}
-		seen[s] = struct{}{}
-		out = append(out, s)
 	}
 	return out
 }

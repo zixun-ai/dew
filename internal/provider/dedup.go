@@ -1,49 +1,32 @@
 package provider
 
 import (
+	"cmp"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"dew/internal/appscan"
 	"dew/internal/model"
 )
 
-// sourceAuthority defines the authoritative upgrade channel precedence:
-// mas > brew-cask > brew-formula > sparkle > registry.
-func sourceAuthority(s model.Source) int {
-	switch s {
-	case model.SourceMAS:
-		return 5
-	case model.SourceBrewCask:
-		return 4
-	case model.SourceBrewFormula:
-		return 3
-	case model.SourceSparkle:
-		return 2
-	case model.SourceRegistry:
-		return 1
-	default:
-		return 0
-	}
+// Authoritative upgrade channel precedence: mas > brew-cask > brew-formula > sparkle > registry.
+var sourceAuthority = map[model.Source]int{
+	model.SourceMAS: 5, model.SourceBrewCask: 4, model.SourceBrewFormula: 3,
+	model.SourceSparkle: 2, model.SourceRegistry: 1,
 }
 
-// deduplicateItems merges duplicate items across providers using:
-// 1) BundleID, 2) Canonical AppPath, 3) Brew-managed CLI binary / formula overlap.
-func deduplicateItems(items []model.Item) []model.Item {
+func Deduplicate(items []model.Item) []model.Item {
 	if len(items) <= 1 {
 		return items
 	}
 
-	// Sort copy by descending authority so the highest-authority item is inserted first.
-	ordered := make([]model.Item, len(items))
-	copy(ordered, items)
-	sort.SliceStable(ordered, func(i, j int) bool {
-		ai, aj := sourceAuthority(ordered[i].Source), sourceAuthority(ordered[j].Source)
-		if ai != aj {
-			return ai > aj
+	ordered := slices.Clone(items)
+	slices.SortStableFunc(ordered, func(a, b model.Item) int {
+		if c := cmp.Compare(sourceAuthority[b.Source], sourceAuthority[a.Source]); c != 0 {
+			return c
 		}
-		return ordered[i].ID < ordered[j].ID
+		return cmp.Compare(a.ID, b.ID)
 	})
 
 	var merged []model.Item
@@ -69,22 +52,16 @@ func deduplicateItems(items []model.Item) []model.Item {
 
 	for _, cand := range ordered {
 		matchIdx := -1
-
-		// Key 1: Bundle ID
 		if cand.BundleID != "" {
 			if idx, ok := byBundle[strings.ToLower(cand.BundleID)]; ok {
 				matchIdx = idx
 			}
 		}
-
-		// Key 2: Canonical .app path
 		if matchIdx == -1 && cand.AppPath != "" {
 			if idx, ok := byAppPath[strings.ToLower(appscan.CanonicalPath(cand.AppPath))]; ok {
 				matchIdx = idx
 			}
 		}
-
-		// Key 3: Exact binary path or Homebrew-managed CLI formula overlap
 		if matchIdx == -1 && cand.BinaryPath != "" {
 			if idx, ok := byBinPath[strings.ToLower(appscan.CanonicalPath(cand.BinaryPath))]; ok {
 				matchIdx = idx
@@ -97,12 +74,10 @@ func deduplicateItems(items []model.Item) []model.Item {
 		}
 
 		if matchIdx == -1 {
-			idx := len(merged)
+			register(len(merged), cand)
 			merged = append(merged, cand)
-			register(idx, cand)
 			continue
 		}
-
 		merged[matchIdx] = mergePair(merged[matchIdx], cand)
 		register(matchIdx, merged[matchIdx])
 	}
@@ -114,17 +89,11 @@ func matchBrewCLI(cand model.Item, byBrewPkg map[string]int) (int, bool) {
 	if !isHomebrewPath(cand.BinaryPath) {
 		return -1, false
 	}
-	keys := []string{
-		strings.ToLower(cand.PackageID),
-		strings.ToLower(strings.TrimPrefix(cand.ID, "registry:")),
-		strings.ToLower(filepath.Base(cand.BinaryPath)),
-	}
-	for _, k := range keys {
-		if k == "" {
-			continue
-		}
-		if idx, ok := byBrewPkg[k]; ok {
-			return idx, true
+	for _, k := range []string{cand.PackageID, strings.TrimPrefix(cand.ID, "registry:"), filepath.Base(cand.BinaryPath)} {
+		if k != "" {
+			if idx, ok := byBrewPkg[strings.ToLower(k)]; ok {
+				return idx, true
+			}
 		}
 	}
 	return -1, false
@@ -139,54 +108,25 @@ func isHomebrewPath(p string) bool {
 }
 
 func mergePair(primary, secondary model.Item) model.Item {
-	// Record secondary source without duplicates.
-	if secondary.Source != "" && secondary.Source != primary.Source {
-		if !containsSource(primary.SecondarySources, secondary.Source) {
-			primary.SecondarySources = append(primary.SecondarySources, secondary.Source)
-		}
-	}
-	for _, s := range secondary.SecondarySources {
-		if s != "" && s != primary.Source && !containsSource(primary.SecondarySources, s) {
+	for _, s := range append([]model.Source{secondary.Source}, secondary.SecondarySources...) {
+		if s != "" && s != primary.Source && !slices.Contains(primary.SecondarySources, s) {
 			primary.SecondarySources = append(primary.SecondarySources, s)
 		}
 	}
-
-	// Fill missing metadata from secondary.
-	if primary.BundleID == "" {
-		primary.BundleID = secondary.BundleID
-	}
-	if primary.AppPath == "" {
-		primary.AppPath = secondary.AppPath
-	}
-	if primary.CurrentBuild == "" {
-		primary.CurrentBuild = secondary.CurrentBuild
-	}
-	if primary.ReleaseURL == "" {
-		primary.ReleaseURL = secondary.ReleaseURL
-	}
-	if primary.DownloadURL == "" {
-		primary.DownloadURL = secondary.DownloadURL
-	}
+	primary.BundleID = cmp.Or(primary.BundleID, secondary.BundleID)
+	primary.AppPath = cmp.Or(primary.AppPath, secondary.AppPath)
+	primary.CurrentBuild = cmp.Or(primary.CurrentBuild, secondary.CurrentBuild)
+	primary.ReleaseURL = cmp.Or(primary.ReleaseURL, secondary.ReleaseURL)
+	primary.DownloadURL = cmp.Or(primary.DownloadURL, secondary.DownloadURL)
 
 	if primary.Status == model.StatusUpToDate && secondary.Status == model.StatusOutdated && secondary.LatestVersion != "" {
 		primary.Note = joinNote(primary.Note, string(secondary.Source)+" reports "+secondary.LatestVersion)
 	}
-
 	return primary
 }
 
-func containsSource(list []model.Source, s model.Source) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
-}
-
 func joinNote(a, b string) string {
-	a = strings.TrimSpace(a)
-	b = strings.TrimSpace(b)
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
 	if a == "" {
 		return b
 	}

@@ -1,14 +1,14 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,55 +47,48 @@ type doctorReport struct {
 	CacheBytes       int64
 }
 
-func runDoctor(ctx context.Context, configPath string, stdout, stderr io.Writer) int {
-	c := ansi{enabled: isTTY(stdout)}
-	rep := collectDoctor(ctx, configPath)
-	renderDoctor(stdout, rep, c)
+func runDoctor(ctx context.Context, configPath string, stdout, _ io.Writer) int {
+	renderDoctor(stdout, collectDoctor(ctx, configPath), ansi{enabled: isTTY(stdout)})
 	return 0
+}
+
+func probeTool(ctx context.Context, name string, args ...string) (bool, string) {
+	if _, ok := execx.LookPath(name); !ok {
+		return false, ""
+	}
+	if len(args) == 0 {
+		return true, ""
+	}
+	if res, err := execx.Run(ctx, execx.Options{Timeout: 4 * time.Second}, name, args...); err == nil {
+		return true, firstLine(string(res.Stdout))
+	}
+	return true, ""
 }
 
 func collectDoctor(ctx context.Context, configPath string) doctorReport {
 	var rep doctorReport
 
-	// 1. Check local CLI tools.
-	if _, ok := execx.LookPath("brew"); ok {
-		rep.BrewOK = true
-		if res, err := execx.Run(ctx, execx.Options{Timeout: 4 * time.Second}, "brew", "--version"); err == nil {
-			rep.BrewVersion = firstLine(string(res.Stdout))
-		}
-	}
-	if _, ok := execx.LookPath("mas"); ok {
-		rep.MASOK = true
-		if res, err := execx.Run(ctx, execx.Options{Timeout: 4 * time.Second}, "mas", "version"); err == nil {
-			rep.MASVersion = firstLine(string(res.Stdout))
-		}
-	}
-	if _, ok := execx.LookPath("npm"); ok {
+	rep.BrewOK, rep.BrewVersion = probeTool(ctx, "brew", "--version")
+	rep.MASOK, rep.MASVersion = probeTool(ctx, "mas", "version")
+	if ok, v := probeTool(ctx, "npm", "--version"); ok {
 		rep.NPMOK = true
-		if res, err := execx.Run(ctx, execx.Options{Timeout: 4 * time.Second}, "npm", "--version"); err == nil {
-			rep.NPMVersion = "v" + firstLine(string(res.Stdout))
+		if v != "" {
+			rep.NPMVersion = "v" + v
 		}
 	}
-	if _, ok := execx.LookPath("gh"); ok {
-		rep.GHOK = true
-	}
+	rep.GHOK, _ = probeTool(ctx, "gh")
 
-	// 2. Check GitHub API rate limit & token health.
-	client := cache.New("", 8*time.Second)
 	token, tokSrc := provider.ResolveGitHubToken(ctx)
 	rep.GHTokenSource = tokSrc
-	checkGitHubRateLimit(ctx, client, token, &rep)
+	checkGitHubRateLimit(ctx, cache.New("", 8*time.Second), token, &rep)
 
-	// 3. Scan /Applications and ~/Applications and classify coverage.
 	apps := appscan.Scan(appscan.DefaultDirs())
 	rep.TotalApps = len(apps)
 
 	brewBundleIDs := make(map[string]bool)
 	brewAppPaths := make(map[string]bool)
 	if rep.BrewOK {
-		bp := provider.NewBrewProvider()
-		bRes := bp.Check(ctx, provider.Options{Apps: apps})
-		for _, it := range bRes.Items {
+		for _, it := range provider.NewBrewProvider().Check(ctx, provider.Options{Apps: apps}).Items {
 			if it.Source != model.SourceBrewCask {
 				continue
 			}
@@ -129,7 +122,6 @@ func collectDoctor(ctx context.Context, configPath string) doctorReport {
 		if isSparkle {
 			rep.SparkleApps++
 		}
-
 		if !isMAS && !isBrew && !isSparkle {
 			if strings.HasPrefix(strings.ToLower(app.BundleID), "com.apple.") {
 				rep.AppleBuiltinApps++
@@ -139,23 +131,19 @@ func collectDoctor(ctx context.Context, configPath string) doctorReport {
 		}
 	}
 
-	sort.Slice(rep.UnrecognizedApps, func(i, j int) bool {
-		return strings.ToLower(rep.UnrecognizedApps[i].Name) < strings.ToLower(rep.UnrecognizedApps[j].Name)
+	slices.SortFunc(rep.UnrecognizedApps, func(a, b appscan.AppBundle) int {
+		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})
 
-	// 4. Config & cache status.
 	if cfg, err := config.Load(configPath); err == nil {
 		rep.PinnedCount = len(cfg.Pinned)
 	}
 	rep.CacheEntries, rep.CacheBytes = inspectCacheDir(cache.DefaultDir())
-
 	return rep
 }
 
 func checkGitHubRateLimit(ctx context.Context, client *cache.Client, token string, rep *doctorReport) {
-	headers := map[string]string{
-		"Accept": "application/vnd.github+json",
-	}
+	headers := map[string]string{"Accept": "application/vnd.github+json"}
 	if token != "" {
 		headers["Authorization"] = "Bearer " + token
 	}
@@ -184,17 +172,15 @@ func checkGitHubRateLimit(ctx context.Context, client *cache.Client, token strin
 		rep.RateErr = fmt.Sprintf("decode rate_limit: %v", err)
 		return
 	}
-	rep.RateLimit = payload.Resources.Core.Limit
-	rep.RateRemaining = payload.Resources.Core.Remaining
-	if payload.Resources.Core.Reset > 0 {
-		rep.RateResetAt = time.Unix(payload.Resources.Core.Reset, 0)
+	core := payload.Resources.Core
+	rep.RateLimit, rep.RateRemaining = core.Limit, core.Remaining
+	if core.Reset > 0 {
+		rep.RateResetAt = time.Unix(core.Reset, 0)
 	}
 }
 
 func renderDoctor(w io.Writer, r doctorReport, c ansi) {
-	okMark := c.green("✓")
-	warnMark := c.yellow("!")
-	errMark := c.red("✗")
+	okMark, warnMark, errMark := c.green("✓"), c.yellow("!"), c.red("✗")
 
 	fmt.Fprintln(w, c.bold("Dew Doctor"))
 
@@ -237,11 +223,11 @@ func renderDoctor(w io.Writer, r doctorReport, c ansi) {
 		}
 		fmt.Fprintf(w, "  %s anonymous (%d/%d remaining, resets %s)\n",
 			mark, r.RateRemaining, r.RateLimit, formatResetTime(r.RateResetAt))
+		tip := "Tip: set GITHUB_TOKEN to raise limit to 5000/hr"
 		if r.GHOK {
-			fmt.Fprintf(w, "    %s\n", c.dim("Tip: run 'gh auth login' or set GITHUB_TOKEN to raise limit to 5000/hr"))
-		} else {
-			fmt.Fprintf(w, "    %s\n", c.dim("Tip: set GITHUB_TOKEN to raise limit to 5000/hr"))
+			tip = "Tip: run 'gh auth login' or set GITHUB_TOKEN to raise limit to 5000/hr"
 		}
+		fmt.Fprintf(w, "    %s\n", c.dim(tip))
 	}
 
 	fmt.Fprintf(w, "\n%s\n", c.bold("Applications Coverage"))
@@ -266,11 +252,7 @@ func renderDoctor(w io.Writer, r doctorReport, c ansi) {
 		fmt.Fprintf(w, "  %s unrecognized third-party apps (%d, no brew-cask / sparkle / App Store receipt):\n",
 			warnMark, len(r.UnrecognizedApps))
 		for _, a := range r.UnrecognizedApps {
-			ver := a.ShortVersion
-			if ver == "" {
-				ver = a.BuildVersion
-			}
-			fmt.Fprintf(w, "    - %s %s %s\n", a.Name, c.dim(ver), c.dim("("+a.BundleID+")"))
+			fmt.Fprintf(w, "    - %s %s %s\n", a.Name, c.dim(cmp.Or(a.ShortVersion, a.BuildVersion)), c.dim("("+a.BundleID+")"))
 		}
 	}
 
@@ -280,11 +262,8 @@ func renderDoctor(w io.Writer, r doctorReport, c ansi) {
 }
 
 func firstLine(s string) string {
-	s = strings.TrimSpace(s)
-	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
-		return strings.TrimSpace(s[:idx])
-	}
-	return s
+	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
+	return strings.TrimSpace(line)
 }
 
 func formatResetTime(t time.Time) string {
@@ -303,7 +282,7 @@ func inspectCacheDir(dir string) (count int, totalBytes int64) {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
-		if fi, err := os.Stat(filepath.Join(dir, e.Name())); err == nil {
+		if fi, err := e.Info(); err == nil {
 			count++
 			totalBytes += fi.Size()
 		}

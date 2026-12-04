@@ -12,9 +12,8 @@ import (
 )
 
 type stubProvider struct {
-	src       model.Source
-	upgraded  []string
-	manualURL string
+	src      model.Source
+	upgraded []string
 }
 
 func (s *stubProvider) Name() model.Source { return s.src }

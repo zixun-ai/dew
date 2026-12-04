@@ -13,8 +13,6 @@ import (
 	"unicode/utf16"
 )
 
-// parsePlistDict decodes the top-level dictionary of a macOS Info.plist
-// in either binary ("bplist00") or XML format without external dependencies.
 func parsePlistDict(data []byte) (map[string]any, error) {
 	if len(data) >= 8 && bytes.Equal(data[:8], []byte("bplist00")) {
 		return parseBinaryPlistDict(data)
@@ -26,7 +24,6 @@ func parseXMLPlistDict(data []byte) (map[string]any, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	out := make(map[string]any)
 
-	// Seek first <dict> under <plist>.
 	for {
 		tok, err := dec.Token()
 		if err != nil {
@@ -41,7 +38,7 @@ func parseXMLPlistDict(data []byte) (map[string]any, error) {
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
-			break
+			return out, nil
 		}
 		if err != nil {
 			return nil, fmt.Errorf("xml plist read: %w", err)
@@ -54,19 +51,16 @@ func parseXMLPlistDict(data []byte) (map[string]any, error) {
 		case xml.StartElement:
 			switch t.Name.Local {
 			case "key":
-				var k string
-				if err := dec.DecodeElement(&k, &t); err != nil {
+				if err := dec.DecodeElement(&curKey, &t); err != nil {
 					return nil, err
 				}
-				curKey = k
 			case "string":
 				var v string
 				if err := dec.DecodeElement(&v, &t); err != nil {
 					return nil, err
 				}
 				if curKey != "" {
-					out[curKey] = v
-					curKey = ""
+					out[curKey], curKey = v, ""
 				}
 			case "integer":
 				var v string
@@ -74,27 +68,20 @@ func parseXMLPlistDict(data []byte) (map[string]any, error) {
 					return nil, err
 				}
 				if curKey != "" {
-					if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
+					v = strings.TrimSpace(v)
+					if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 						out[curKey] = n
 					} else {
-						out[curKey] = strings.TrimSpace(v)
+						out[curKey] = v
 					}
 					curKey = ""
 				}
-			case "true":
+			case "true", "false":
 				_ = dec.Skip()
 				if curKey != "" {
-					out[curKey] = true
-					curKey = ""
-				}
-			case "false":
-				_ = dec.Skip()
-				if curKey != "" {
-					out[curKey] = false
-					curKey = ""
+					out[curKey], curKey = t.Name.Local == "true", ""
 				}
 			default:
-				// Skip nested <dict>, <array>, <data>, <date>, <real>, etc.
 				if err := dec.Skip(); err != nil {
 					return nil, err
 				}
@@ -102,7 +89,6 @@ func parseXMLPlistDict(data []byte) (map[string]any, error) {
 			}
 		}
 	}
-	return out, nil
 }
 
 type bplistReader struct {
@@ -163,10 +149,9 @@ func parseBinaryPlistDict(data []byte) (map[string]any, error) {
 	}
 
 	out := make(map[string]any, count)
-	for i := uint64(0); i < count; i++ {
+	for i := range count {
 		keyRef := r.readUint(pos+i*uint64(r.objectRefSize), r.objectRefSize)
 		valRef := r.readUint(valsStart+i*uint64(r.objectRefSize), r.objectRefSize)
-
 		keyObj, err := r.decodeScalar(keyRef)
 		if err != nil {
 			continue
@@ -175,11 +160,7 @@ func parseBinaryPlistDict(data []byte) (map[string]any, error) {
 		if !ok {
 			continue
 		}
-		valObj, err := r.decodeScalar(valRef)
-		if err != nil {
-			continue
-		}
-		if valObj != nil {
+		if valObj, err := r.decodeScalar(valRef); err == nil && valObj != nil {
 			out[keyStr] = valObj
 		}
 	}
@@ -190,8 +171,7 @@ func (r *bplistReader) objectOffset(ref uint64) (uint64, error) {
 	if ref >= r.numObjects {
 		return 0, fmt.Errorf("bplist object ref %d >= %d", ref, r.numObjects)
 	}
-	pos := r.offsetTable + ref*uint64(r.offsetIntSize)
-	return r.readUint(pos, r.offsetIntSize), nil
+	return r.readUint(r.offsetTable+ref*uint64(r.offsetIntSize), r.offsetIntSize), nil
 }
 
 func (r *bplistReader) decodeScalar(ref uint64) (any, error) {
@@ -203,27 +183,21 @@ func (r *bplistReader) decodeScalar(ref uint64) (any, error) {
 		return nil, errors.New("bplist object offset out of range")
 	}
 	marker := r.data[off]
-	hi := marker >> 4
-	lo := marker & 0x0F
+	hi, lo := marker>>4, marker&0x0F
 
 	switch hi {
 	case 0x0:
-		switch marker {
-		case 0x08:
-			return false, nil
-		case 0x09:
-			return true, nil
-		default:
-			return nil, nil
+		if marker == 0x08 || marker == 0x09 {
+			return marker == 0x09, nil
 		}
-	case 0x1: // integer
+		return nil, nil
+	case 0x1:
 		nBytes := uint64(1) << lo
 		if off+1+nBytes > uint64(len(r.data)) || nBytes > 8 {
 			return nil, errors.New("bplist int out of range")
 		}
-		v := r.readUint(off+1, int(nBytes))
-		return int64(v), nil
-	case 0x2: // real
+		return int64(r.readUint(off+1, int(nBytes))), nil
+	case 0x2:
 		nBytes := uint64(1) << lo
 		if off+1+nBytes > uint64(len(r.data)) {
 			return nil, errors.New("bplist real out of range")
@@ -235,7 +209,7 @@ func (r *bplistReader) decodeScalar(ref uint64) (any, error) {
 			return math.Float64frombits(binary.BigEndian.Uint64(r.data[off+1 : off+9])), nil
 		}
 		return nil, nil
-	case 0x5: // ASCII / UTF-8 string
+	case 0x5:
 		count, pos, err := r.readCount(off+1, lo)
 		if err != nil {
 			return nil, err
@@ -244,22 +218,20 @@ func (r *bplistReader) decodeScalar(ref uint64) (any, error) {
 			return nil, errors.New("bplist ascii string out of range")
 		}
 		return string(r.data[pos : pos+count]), nil
-	case 0x6: // UTF-16BE string
+	case 0x6:
 		count, pos, err := r.readCount(off+1, lo)
 		if err != nil {
 			return nil, err
 		}
-		byteLen := count * 2
-		if pos+byteLen > uint64(len(r.data)) {
+		if pos+count*2 > uint64(len(r.data)) {
 			return nil, errors.New("bplist utf16 string out of range")
 		}
 		u16 := make([]uint16, count)
-		for i := uint64(0); i < count; i++ {
+		for i := range count {
 			u16[i] = binary.BigEndian.Uint16(r.data[pos+i*2 : pos+i*2+2])
 		}
 		return string(utf16.Decode(u16)), nil
 	default:
-		// Complex nested types (arrays, dicts, data) are not needed for Info.plist top-level fields.
 		return nil, nil
 	}
 }
@@ -284,12 +256,10 @@ func (r *bplistReader) readCount(pos uint64, lo byte) (uint64, uint64, error) {
 
 func (r *bplistReader) readUint(pos uint64, size int) uint64 {
 	var v uint64
-	for i := 0; i < size; i++ {
+	for i := range size {
 		v = (v << 8) | uint64(r.data[pos+uint64(i)])
 	}
 	return v
 }
 
-func validIntSize(n int) bool {
-	return n == 1 || n == 2 || n == 4 || n == 8
-}
+func validIntSize(n int) bool { return n == 1 || n == 2 || n == 4 || n == 8 }

@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,59 +21,39 @@ var brewEnv = []string{
 	"HOMEBREW_NO_ENV_HINTS=1",
 }
 
-// BrewProvider inspects and upgrades Homebrew formulae and casks via JSON v2 APIs.
 type BrewProvider struct {
-	Timeout time.Duration
-	RunFunc func(ctx context.Context, opts execx.Options, name string, args ...string) (execx.Result, error)
+	Timeout      time.Duration
+	LookPathFunc func(string) (string, bool)
+	RunFunc      func(ctx context.Context, opts execx.Options, name string, args ...string) (execx.Result, error)
 }
 
 func NewBrewProvider() *BrewProvider {
-	return &BrewProvider{
-		Timeout: 20 * time.Second,
-		RunFunc: execx.Run,
-	}
+	return &BrewProvider{Timeout: 20 * time.Second, LookPathFunc: execx.LookPath, RunFunc: execx.Run}
 }
 
-func (p *BrewProvider) Name() model.Source {
-	return model.SourceBrewCask
-}
+func (p *BrewProvider) Name() model.Source { return model.SourceBrewCask }
 
-func (p *BrewProvider) runner() func(context.Context, execx.Options, string, ...string) (execx.Result, error) {
-	if p.RunFunc != nil {
-		return p.RunFunc
-	}
-	return execx.Run
-}
-
-func (p *BrewProvider) Check(ctx context.Context, opts Options) Result {
+func (p *BrewProvider) Check(ctx context.Context, opts Options) (res Result) {
 	start := time.Now()
-	res := Result{Source: model.SourceBrewCask}
+	res.Source = model.SourceBrewCask
+	defer func() { res.Duration = time.Since(start) }()
 
-	if p.RunFunc == nil {
-		if _, ok := execx.LookPath("brew"); !ok {
-			res.Available = false
-			res.Skipped = "brew CLI not found"
-			res.Duration = time.Since(start)
-			return res
-		}
+	if _, ok := resolveLookPath(p.LookPathFunc)("brew"); !ok {
+		res.Skipped = "brew CLI not found"
+		return res
 	}
 	res.Available = true
 
-	timeout := p.Timeout
-	if timeout <= 0 {
-		timeout = 20 * time.Second
-	}
+	runOpts := execx.Options{Env: brewEnv, Timeout: resolveTimeout(p.Timeout, 20*time.Second)}
+	run := resolveRunner(p.RunFunc)
 
-	infoOut, infoErr := p.runner()(ctx, execx.Options{Env: brewEnv, Timeout: timeout},
-		"brew", "info", "--json=v2", "--installed")
+	infoOut, infoErr := run(ctx, runOpts, "brew", "info", "--json=v2", "--installed")
 	if infoErr != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("brew info failed: %v", infoErr))
-		res.Duration = time.Since(start)
 		return res
 	}
 
-	outdatedOut, outdatedErr := p.runner()(ctx, execx.Options{Env: brewEnv, Timeout: timeout},
-		"brew", "outdated", "--json=v2", "--greedy")
+	outdatedOut, outdatedErr := run(ctx, runOpts, "brew", "outdated", "--json=v2", "--greedy")
 	if outdatedErr != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("brew outdated failed: %v", outdatedErr))
 	}
@@ -80,41 +61,30 @@ func (p *BrewProvider) Check(ctx context.Context, opts Options) Result {
 	items, warnings, err := ParseBrewJSON(infoOut.Stdout, outdatedOut.Stdout, opts.Apps)
 	if err != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("parse brew json: %v", err))
-		res.Duration = time.Since(start)
 		return res
 	}
 	res.Items = items
 	res.Warnings = append(res.Warnings, warnings...)
-	res.Duration = time.Since(start)
 	return res
 }
 
 func (p *BrewProvider) Upgrade(ctx context.Context, item model.Item, dryRun bool) (model.UpgradeAction, error) {
-	pkg := item.PackageID
-	if pkg == "" {
-		pkg = item.Name
-	}
-	args := []string{"upgrade"}
+	pkg := cmp.Or(item.PackageID, item.Name)
+	args := []string{"upgrade", pkg}
 	if item.Source == model.SourceBrewCask {
-		args = append(args, "--cask", pkg)
-	} else {
-		args = append(args, pkg)
+		args = []string{"upgrade", "--cask", pkg}
 	}
 	cmdStr := "brew " + strings.Join(args, " ")
 	action := model.UpgradeAction{
-		ItemID:  item.ID,
-		Name:    item.Name,
-		Source:  item.Source,
-		Mode:    model.UpgradeAuto,
-		Command: cmdStr,
-		DryRun:  dryRun,
+		ItemID: item.ID, Name: item.Name, Source: item.Source,
+		Mode: model.UpgradeAuto, Command: cmdStr, DryRun: dryRun,
 	}
 	if dryRun {
 		action.Message = "dry-run: would run " + cmdStr
 		return action, nil
 	}
 
-	_, err := p.runner()(ctx, execx.Options{
+	_, err := resolveRunner(p.RunFunc)(ctx, execx.Options{
 		Env:     []string{"HOMEBREW_NO_ENV_HINTS=1"},
 		Timeout: 10 * time.Minute,
 		Stdout:  os.Stdout,
@@ -148,12 +118,12 @@ type brewInfoFormula struct {
 }
 
 type brewInfoCask struct {
-	Token       string                      `json:"token"`
-	Name        []string                    `json:"name"`
-	Version     string                      `json:"version"`
-	Installed   string                      `json:"installed"`
-	Outdated    bool                        `json:"outdated"`
-	AutoUpdates *bool                       `json:"auto_updates"`
+	Token       string                       `json:"token"`
+	Name        []string                     `json:"name"`
+	Version     string                       `json:"version"`
+	Installed   string                       `json:"installed"`
+	Outdated    bool                         `json:"outdated"`
+	AutoUpdates *bool                        `json:"auto_updates"`
 	Artifacts   []map[string]json.RawMessage `json:"artifacts"`
 }
 
@@ -169,8 +139,6 @@ type brewOutdatedEntry struct {
 	Pinned            bool     `json:"pinned"`
 }
 
-// ParseBrewJSON parses `brew info --json=v2 --installed` and `brew outdated --json=v2 --greedy`
-// into canonical model.Item records, enriching casks with local .app BundleIDs.
 func ParseBrewJSON(infoRaw, outdatedRaw []byte, apps []appscan.AppBundle) ([]model.Item, []string, error) {
 	var info brewInfoPayload
 	if err := json.Unmarshal(infoRaw, &info); err != nil {
@@ -206,15 +174,31 @@ func ParseBrewJSON(infoRaw, outdatedRaw []byte, apps []appscan.AppBundle) ([]mod
 		}
 	}
 
+	matchLocalApp := func(appPath string, quitIDs []string) (appscan.AppBundle, bool) {
+		if appPath != "" {
+			if a, ok := appByCanon[appscan.CanonicalPath(appPath)]; ok {
+				return a, true
+			}
+			if a, ok := appByBase[strings.ToLower(filepath.Base(appPath))]; ok {
+				return a, true
+			}
+		}
+		for _, qid := range quitIDs {
+			if a, ok := appByBundle[strings.ToLower(qid)]; ok {
+				return a, true
+			}
+		}
+		return appscan.AppBundle{}, false
+	}
+
 	items := make([]model.Item, 0, len(info.Casks)+len(info.Formulae))
 
 	for _, c := range info.Casks {
 		displayName := c.Token
-		if len(c.Name) > 0 && strings.TrimSpace(c.Name[0]) != "" {
-			displayName = strings.TrimSpace(c.Name[0])
+		if len(c.Name) > 0 {
+			displayName = cmp.Or(strings.TrimSpace(c.Name[0]), displayName)
 		}
-		curVer := c.Installed
-		latestVer := c.Version
+		curVer, latestVer := c.Installed, c.Version
 		status := model.StatusUpToDate
 		pinned := false
 
@@ -222,9 +206,7 @@ func ParseBrewJSON(infoRaw, outdatedRaw []byte, apps []appscan.AppBundle) ([]mod
 			if len(oe.InstalledVersions) > 0 {
 				curVer = oe.InstalledVersions[len(oe.InstalledVersions)-1]
 			}
-			if oe.CurrentVersion != "" {
-				latestVer = oe.CurrentVersion
-			}
+			latestVer = cmp.Or(oe.CurrentVersion, latestVer)
 			if oe.Pinned {
 				pinned = true
 				status = model.StatusPinned
@@ -236,36 +218,15 @@ func ParseBrewJSON(infoRaw, outdatedRaw []byte, apps []appscan.AppBundle) ([]mod
 		}
 
 		appPath, binPath, quitIDs := extractCaskPaths(c.Artifacts)
-		bundleID := ""
-		curBuild := ""
-		if appPath != "" {
-			canon := appscan.CanonicalPath(appPath)
-			if app, ok := appByCanon[canon]; ok {
-				bundleID = app.BundleID
-				curBuild = app.BuildVersion
-				appPath = app.Path
-			} else if app, ok := appByBase[strings.ToLower(filepath.Base(appPath))]; ok {
-				bundleID = app.BundleID
-				curBuild = app.BuildVersion
-				appPath = app.Path
-			}
-		}
-		if bundleID == "" {
-			for _, qid := range quitIDs {
-				if app, ok := appByBundle[strings.ToLower(qid)]; ok {
-					bundleID = app.BundleID
-					curBuild = app.BuildVersion
-					appPath = app.Path
-					break
-				}
-			}
+		var bundleID, curBuild string
+		if app, ok := matchLocalApp(appPath, quitIDs); ok {
+			bundleID, curBuild, appPath = app.BundleID, app.BuildVersion, app.Path
 		}
 
-		var notes []string
+		note := ""
 		if c.AutoUpdates != nil && *c.AutoUpdates {
-			notes = append(notes, "auto_updates")
+			note = "auto_updates"
 		}
-		note := strings.Join(notes, ", ")
 		status, note = guardBrewDowngrade(status, curVer, latestVer, note)
 
 		items = append(items, model.Item{
@@ -287,40 +248,30 @@ func ParseBrewJSON(infoRaw, outdatedRaw []byte, apps []appscan.AppBundle) ([]mod
 	}
 
 	for _, f := range info.Formulae {
-		curVer := ""
-		onRequest := false
+		var curVer string
+		var onRequest bool
 		if len(f.Installed) > 0 {
 			last := f.Installed[len(f.Installed)-1]
-			curVer = last.Version
-			onRequest = last.InstalledOnRequest
+			curVer, onRequest = last.Version, last.InstalledOnRequest
 		}
 		latestVer := f.Versions.Stable
-		status := model.StatusUpToDate
 		pinned := f.Pinned
+		outdated := f.Outdated
 
 		if oe, ok := outFormula[f.Name]; ok {
 			if len(oe.InstalledVersions) > 0 {
 				curVer = oe.InstalledVersions[len(oe.InstalledVersions)-1]
 			}
-			if oe.CurrentVersion != "" {
-				latestVer = oe.CurrentVersion
-			}
-			if oe.Pinned {
-				pinned = true
-			}
-			if pinned {
-				status = model.StatusPinned
-			} else {
-				status = model.StatusOutdated
-			}
-		} else if f.Outdated {
-			if pinned {
-				status = model.StatusPinned
-			} else {
-				status = model.StatusOutdated
-			}
-		} else if pinned {
+			latestVer = cmp.Or(oe.CurrentVersion, latestVer)
+			pinned = pinned || oe.Pinned
+			outdated = true
+		}
+
+		status := model.StatusUpToDate
+		if pinned {
 			status = model.StatusPinned
+		} else if outdated {
+			status = model.StatusOutdated
 		}
 
 		note := ""
@@ -349,10 +300,7 @@ func ParseBrewJSON(infoRaw, outdatedRaw []byte, apps []appscan.AppBundle) ([]mod
 }
 
 func guardBrewDowngrade(status model.Status, curVer, latestVer, note string) (model.Status, string) {
-	if status != model.StatusOutdated {
-		return status, note
-	}
-	if !version.Parse(curVer).Valid || !version.Parse(latestVer).Valid {
+	if status != model.StatusOutdated || !version.Parse(curVer).Valid || !version.Parse(latestVer).Valid {
 		return status, note
 	}
 	if version.Compare(curVer, latestVer) >= 0 {
@@ -363,49 +311,42 @@ func guardBrewDowngrade(status model.Status, curVer, latestVer, note string) (mo
 
 func extractCaskPaths(artifacts []map[string]json.RawMessage) (appPath, binPath string, quitIDs []string) {
 	for _, art := range artifacts {
+		var target string
+		if rawTarget, ok := art["target"]; ok {
+			_ = json.Unmarshal(rawTarget, &target)
+		}
 		if rawApp, ok := art["app"]; ok && appPath == "" {
-			if rawTarget, hasTarget := art["target"]; hasTarget {
-				var target string
-				if err := json.Unmarshal(rawTarget, &target); err == nil && strings.HasSuffix(target, ".app") {
-					appPath = target
-				}
-			}
-			if appPath == "" {
+			if strings.HasSuffix(target, ".app") {
+				appPath = target
+			} else {
 				var appList []json.RawMessage
-				if err := json.Unmarshal(rawApp, &appList); err == nil && len(appList) > 0 {
-					var first string
-					if err := json.Unmarshal(appList[0], &first); err == nil && strings.HasSuffix(first, ".app") {
-						if filepath.IsAbs(first) {
-							appPath = first
-						} else {
-							appPath = filepath.Join("/Applications", first)
-						}
+				var first string
+				if json.Unmarshal(rawApp, &appList) == nil && len(appList) > 0 && json.Unmarshal(appList[0], &first) == nil && strings.HasSuffix(first, ".app") {
+					if filepath.IsAbs(first) {
+						appPath = first
+					} else {
+						appPath = filepath.Join("/Applications", first)
 					}
 				}
 			}
 		}
-		if _, ok := art["binary"]; ok && binPath == "" {
-			if rawTarget, hasTarget := art["target"]; hasTarget {
-				var target string
-				if err := json.Unmarshal(rawTarget, &target); err == nil && target != "" {
-					binPath = target
-				}
-			}
+		if _, ok := art["binary"]; ok && binPath == "" && target != "" {
+			binPath = target
 		}
 		if rawUninstall, ok := art["uninstall"]; ok {
 			var entries []map[string]json.RawMessage
-			if err := json.Unmarshal(rawUninstall, &entries); err == nil {
+			if json.Unmarshal(rawUninstall, &entries) == nil {
 				for _, e := range entries {
-					if rawQuit, hasQuit := e["quit"]; hasQuit {
-						var single string
-						if err := json.Unmarshal(rawQuit, &single); err == nil && single != "" {
-							quitIDs = append(quitIDs, single)
-						} else {
-							var multi []string
-							if err := json.Unmarshal(rawQuit, &multi); err == nil {
-								quitIDs = append(quitIDs, multi...)
-							}
-						}
+					rawQuit, hasQuit := e["quit"]
+					if !hasQuit {
+						continue
+					}
+					var single string
+					var multi []string
+					if json.Unmarshal(rawQuit, &single) == nil && single != "" {
+						quitIDs = append(quitIDs, single)
+					} else if json.Unmarshal(rawQuit, &multi) == nil {
+						quitIDs = append(quitIDs, multi...)
 					}
 				}
 			}

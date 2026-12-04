@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"regexp"
@@ -10,7 +11,20 @@ import (
 	"dew/internal/model"
 )
 
-var ansiRe = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+var (
+	ansiRe = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+	reportGroups = []struct {
+		src   model.Source
+		title string
+	}{
+		{model.SourceMAS, "Mac App Store"},
+		{model.SourceBrewCask, "Homebrew Casks"},
+		{model.SourceSparkle, "macOS Apps (Sparkle)"},
+		{model.SourceRegistry, "AI & Dev CLIs"},
+		{model.SourceBrewFormula, "Homebrew Formulae"},
+	}
+)
 
 type ansi struct {
 	enabled bool
@@ -30,7 +44,6 @@ func (a ansi) yellow(s string) string { return a.wrap("33", s) }
 func (a ansi) cyan(s string) string   { return a.wrap("36", s) }
 func (a ansi) red(s string) string    { return a.wrap("31", s) }
 
-// writeTable renders aligned columns using visible character width (ignoring ANSI codes).
 func writeTable(w io.Writer, indent string, headers []string, rows [][]string, c ansi) {
 	colCount := len(headers)
 	widths := make([]int, colCount)
@@ -39,30 +52,24 @@ func writeTable(w io.Writer, indent string, headers []string, rows [][]string, c
 	}
 	for _, row := range rows {
 		for i := 0; i < colCount && i < len(row); i++ {
-			if vw := visibleWidth(row[i]); vw > widths[i] {
-				widths[i] = vw
-			}
+			widths[i] = max(widths[i], visibleWidth(row[i]))
 		}
 	}
 
 	writeRow := func(cells []string, isHeader bool) {
 		fmt.Fprint(w, indent)
-		for i := 0; i < colCount; i++ {
+		for i := range colCount {
 			cell := ""
 			if i < len(cells) {
 				cell = cells[i]
 			}
-			rendered := cell
 			if isHeader {
-				rendered = c.dim(cell)
+				fmt.Fprint(w, c.dim(cell))
+			} else {
+				fmt.Fprint(w, cell)
 			}
-			fmt.Fprint(w, rendered)
 			if i < colCount-1 {
-				pad := widths[i] - visibleWidth(cell) + 2
-				if pad < 2 {
-					pad = 2
-				}
-				fmt.Fprint(w, strings.Repeat(" ", pad))
+				fmt.Fprint(w, strings.Repeat(" ", max(widths[i]-visibleWidth(cell)+2, 2)))
 			}
 		}
 		fmt.Fprintln(w)
@@ -94,48 +101,30 @@ var eastAsianWide = &unicode.RangeTable{
 }
 
 func visibleWidth(s string) int {
-	plain := ansiRe.ReplaceAllString(s, "")
 	w := 0
-	for _, r := range plain {
-		w += runeWidth(r)
+	for _, r := range ansiRe.ReplaceAllString(s, "") {
+		switch {
+		case r == 0 || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r):
+		case unicode.Is(eastAsianWide, r):
+			w += 2
+		default:
+			w++
+		}
 	}
 	return w
 }
 
-func runeWidth(r rune) int {
-	if r == 0 || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
-		return 0
-	}
-	if unicode.Is(eastAsianWide, r) {
-		return 2
-	}
-	return 1
-}
-
 func renderCheckReport(w io.Writer, r model.CheckReport, color bool) {
 	c := ansi{enabled: color}
-
-	groupOrder := []struct {
-		src   model.Source
-		title string
-	}{
-		{model.SourceMAS, "Mac App Store"},
-		{model.SourceBrewCask, "Homebrew Casks"},
-		{model.SourceSparkle, "macOS Apps (Sparkle)"},
-		{model.SourceRegistry, "AI & Dev CLIs"},
-		{model.SourceBrewFormula, "Homebrew Formulae"},
-	}
-
 	bySource := make(map[model.Source][]model.Item)
 	for _, it := range r.Items {
-		if it.Status == model.StatusUpToDate {
-			continue
+		if it.Status != model.StatusUpToDate {
+			bySource[it.Source] = append(bySource[it.Source], it)
 		}
-		bySource[it.Source] = append(bySource[it.Source], it)
 	}
 
 	printedAny := false
-	for _, g := range groupOrder {
+	for _, g := range reportGroups {
 		items := bySource[g.src]
 		if len(items) == 0 {
 			continue
@@ -156,12 +145,7 @@ func renderCheckReport(w io.Writer, r model.CheckReport, color bool) {
 				}
 				srcText += " +" + strings.Join(sec, ",")
 			}
-			rows = append(rows, []string{
-				it.Name,
-				srcText,
-				formatVersionTransition(it, c),
-				formatStatus(it, c),
-			})
+			rows = append(rows, []string{it.Name, srcText, formatVersionTransition(it, c), formatStatus(it, c)})
 		}
 		writeTable(w, "  ", []string{"NAME", "SOURCE", "VERSION", "STATUS"}, rows, c)
 	}
@@ -183,14 +167,8 @@ func renderCheckReport(w io.Writer, r model.CheckReport, color bool) {
 }
 
 func formatVersionTransition(it model.Item, c ansi) string {
-	cur := it.CurrentVersion
-	if cur == "" {
-		cur = it.CurrentBuild
-	}
-	latest := it.LatestVersion
-	if latest == "" {
-		latest = it.LatestBuild
-	}
+	cur := cmp.Or(it.CurrentVersion, it.CurrentBuild)
+	latest := cmp.Or(it.LatestVersion, it.LatestBuild)
 	if cur == latest && it.CurrentBuild != "" && it.LatestBuild != "" && it.CurrentBuild != it.LatestBuild {
 		cur = fmt.Sprintf("%s (%s)", cur, it.CurrentBuild)
 		latest = fmt.Sprintf("%s (%s)", latest, it.LatestBuild)

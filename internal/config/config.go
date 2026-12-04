@@ -1,20 +1,19 @@
 package config
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// Config holds user preferences persisted at ~/.config/dew/config.toml.
 type Config struct {
 	Pinned []string
 }
 
-// DefaultPath returns ~/.config/dew/config.toml.
 func DefaultPath() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -23,11 +22,8 @@ func DefaultPath() string {
 	return filepath.Join(home, ".config", "dew", "config.toml")
 }
 
-// Load reads config from path. Missing file returns an empty Config with nil error.
 func Load(path string) (Config, error) {
-	if path == "" {
-		path = DefaultPath()
-	}
+	path = cmp.Or(path, DefaultPath())
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -38,22 +34,18 @@ func Load(path string) (Config, error) {
 	return ParseTOML(string(data))
 }
 
-// Save writes cfg atomically to path in clean TOML format.
 func Save(path string, cfg Config) error {
-	if path == "" {
-		path = DefaultPath()
-	}
+	path = cmp.Or(path, DefaultPath())
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create config dir: %w", err)
 	}
-	content := FormatTOML(cfg)
 	tmp, err := os.CreateTemp(dir, ".config-*.toml")
 	if err != nil {
 		return err
 	}
 	tmpName := tmp.Name()
-	if _, err := tmp.WriteString(content); err != nil {
+	if _, err := tmp.WriteString(FormatTOML(cfg)); err != nil {
 		tmp.Close()
 		os.Remove(tmpName)
 		return err
@@ -65,57 +57,43 @@ func Save(path string, cfg Config) error {
 	return os.Rename(tmpName, path)
 }
 
-// PinnedSet returns a lowercase lookup map for engine matching.
 func (c Config) PinnedSet() map[string]bool {
 	m := make(map[string]bool, len(c.Pinned))
 	for _, p := range c.Pinned {
-		k := strings.ToLower(strings.TrimSpace(p))
-		if k != "" {
+		if k := strings.ToLower(strings.TrimSpace(p)); k != "" {
 			m[k] = true
 		}
 	}
 	return m
 }
 
-// Pin adds name to Pinned (case-insensitive dedup). Returns true if added.
 func (c *Config) Pin(name string) bool {
 	clean := strings.TrimSpace(name)
 	if clean == "" {
 		return false
 	}
-	low := strings.ToLower(clean)
-	for _, existing := range c.Pinned {
-		if strings.ToLower(existing) == low {
-			return false
-		}
+	if slices.ContainsFunc(c.Pinned, func(s string) bool { return strings.EqualFold(s, clean) }) {
+		return false
 	}
 	c.Pinned = append(c.Pinned, clean)
-	sort.Slice(c.Pinned, func(i, j int) bool {
-		return strings.ToLower(c.Pinned[i]) < strings.ToLower(c.Pinned[j])
+	slices.SortFunc(c.Pinned, func(a, b string) int {
+		return cmp.Compare(strings.ToLower(a), strings.ToLower(b))
 	})
 	return true
 }
 
-// Unpin removes name from Pinned (case-insensitive). Returns true if removed.
 func (c *Config) Unpin(name string) bool {
-	low := strings.ToLower(strings.TrimSpace(name))
-	if low == "" {
+	clean := strings.TrimSpace(name)
+	if clean == "" {
 		return false
 	}
-	out := make([]string, 0, len(c.Pinned))
-	removed := false
-	for _, existing := range c.Pinned {
-		if strings.ToLower(existing) == low {
-			removed = true
-			continue
-		}
-		out = append(out, existing)
-	}
-	c.Pinned = out
-	return removed
+	before := len(c.Pinned)
+	c.Pinned = slices.DeleteFunc(c.Pinned, func(s string) bool {
+		return strings.EqualFold(s, clean)
+	})
+	return len(c.Pinned) < before
 }
 
-// FormatTOML renders Config as readable, deterministic TOML.
 func FormatTOML(cfg Config) string {
 	var sb strings.Builder
 	sb.WriteString("# Dew configuration (~/.config/dew/config.toml)\n")
@@ -125,40 +103,39 @@ func FormatTOML(cfg Config) string {
 	}
 	sb.WriteString("pinned = [\n")
 	for _, p := range cfg.Pinned {
-		sb.WriteString("  ")
-		sb.WriteString(strconv.Quote(p))
-		sb.WriteString(",\n")
+		sb.WriteString("  " + strconv.Quote(p) + ",\n")
 	}
 	sb.WriteString("]\n")
 	return sb.String()
 }
 
-// ParseTOML parses Dew's TOML config (supporting comments and single/multi-line pinned arrays).
 func ParseTOML(raw string) (Config, error) {
 	var cfg Config
-	lines := strings.Split(raw, "\n")
-
-	inPinnedArray := false
 	var arrayBuf strings.Builder
+	inPinnedArray := false
 
-	for idx, line := range lines {
-		cleaned := stripTOMLComment(line)
-		trimmed := strings.TrimSpace(cleaned)
+	addArray := func(s string, line int) error {
+		items, err := parseStringArray(s)
+		if err != nil {
+			return fmt.Errorf("line %d: %w", line, err)
+		}
+		for _, it := range items {
+			cfg.Pin(it)
+		}
+		return nil
+	}
+
+	for idx, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(stripTOMLComment(line))
 		if trimmed == "" {
 			continue
 		}
-
 		if inPinnedArray {
-			arrayBuf.WriteString(" ")
-			arrayBuf.WriteString(trimmed)
+			arrayBuf.WriteString(" " + trimmed)
 			if strings.Contains(trimmed, "]") {
 				inPinnedArray = false
-				items, err := parseStringArray(arrayBuf.String())
-				if err != nil {
-					return cfg, fmt.Errorf("line %d: %w", idx+1, err)
-				}
-				for _, it := range items {
-					cfg.Pin(it)
+				if err := addArray(arrayBuf.String(), idx+1); err != nil {
+					return cfg, err
 				}
 				arrayBuf.Reset()
 			}
@@ -170,12 +147,11 @@ func ParseTOML(raw string) (Config, error) {
 			continue
 		}
 
-		eq := strings.IndexByte(trimmed, '=')
-		if eq < 0 {
+		key, val, ok := strings.Cut(trimmed, "=")
+		if !ok {
 			return cfg, fmt.Errorf("line %d: expected key = value", idx+1)
 		}
-		key := strings.TrimSpace(trimmed[:eq])
-		val := strings.TrimSpace(trimmed[eq+1:])
+		key, val = strings.TrimSpace(key), strings.TrimSpace(val)
 		if key != "pinned" {
 			continue
 		}
@@ -183,12 +159,8 @@ func ParseTOML(raw string) (Config, error) {
 			return cfg, fmt.Errorf("line %d: pinned must be an array", idx+1)
 		}
 		if strings.Contains(val, "]") {
-			items, err := parseStringArray(val)
-			if err != nil {
-				return cfg, fmt.Errorf("line %d: %w", idx+1, err)
-			}
-			for _, it := range items {
-				cfg.Pin(it)
+			if err := addArray(val, idx+1); err != nil {
+				return cfg, err
 			}
 		} else {
 			inPinnedArray = true
@@ -204,10 +176,8 @@ func ParseTOML(raw string) (Config, error) {
 }
 
 func stripTOMLComment(line string) string {
-	inDouble := false
-	inSingle := false
-	escaped := false
-	for i := 0; i < len(line); i++ {
+	var inDouble, inSingle, escaped bool
+	for i := range len(line) {
 		ch := line[i]
 		if escaped {
 			escaped = false
@@ -217,11 +187,12 @@ func stripTOMLComment(line string) string {
 			escaped = true
 			continue
 		}
-		if ch == '"' && !inSingle {
+		switch {
+		case ch == '"' && !inSingle:
 			inDouble = !inDouble
-		} else if ch == '\'' && !inDouble {
+		case ch == '\'' && !inDouble:
 			inSingle = !inSingle
-		} else if ch == '#' && !inDouble && !inSingle {
+		case ch == '#' && !inDouble && !inSingle:
 			return line[:i]
 		}
 	}
@@ -229,8 +200,7 @@ func stripTOMLComment(line string) string {
 }
 
 func parseStringArray(raw string) ([]string, error) {
-	open := strings.IndexByte(raw, '[')
-	closeIdx := strings.LastIndexByte(raw, ']')
+	open, closeIdx := strings.IndexByte(raw, '['), strings.LastIndexByte(raw, ']')
 	if open < 0 || closeIdx < open {
 		return nil, fmt.Errorf("invalid array syntax %q", raw)
 	}
@@ -240,8 +210,7 @@ func parseStringArray(raw string) ([]string, error) {
 	}
 
 	var out []string
-	i := 0
-	for i < len(inner) {
+	for i := 0; i < len(inner); {
 		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t' || inner[i] == ',') {
 			i++
 		}

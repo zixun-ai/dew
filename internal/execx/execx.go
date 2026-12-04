@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// Result holds captured output from a subprocess execution.
 type Result struct {
 	Stdout   []byte
 	Stderr   []byte
@@ -20,18 +19,15 @@ type Result struct {
 	Duration time.Duration
 }
 
-// Options configures subprocess execution.
 type Options struct {
 	Env     []string
 	Dir     string
 	Timeout time.Duration
-	Stdout  io.Writer // Optional streaming writer (when nil, captured into Result.Stdout).
-	Stderr  io.Writer // Optional streaming writer (when nil, captured into Result.Stderr).
+	Stdout  io.Writer
+	Stderr  io.Writer
 }
 
-// Run executes name with args inside its own process group (Setpgid: true).
-// On context cancellation or timeout, the entire process group (-pgid) is killed
-// to prevent orphan child processes.
+// Run executes name inside its own process group (Setpgid: true) and kills -pgid on cancel/timeout.
 func Run(ctx context.Context, opts Options, name string, args ...string) (Result, error) {
 	if opts.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -51,15 +47,12 @@ func Run(ctx context.Context, opts Options, name string, args ...string) (Result
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdoutBuf, &stderrBuf
 	if opts.Stdout != nil {
 		cmd.Stdout = opts.Stdout
-	} else {
-		cmd.Stdout = &stdoutBuf
 	}
 	if opts.Stderr != nil {
 		cmd.Stderr = opts.Stderr
-	} else {
-		cmd.Stderr = &stderrBuf
 	}
 
 	if err := cmd.Start(); err != nil {
@@ -67,9 +60,7 @@ func Run(ctx context.Context, opts Options, name string, args ...string) (Result
 	}
 
 	done := make(chan error, 1)
-	go func() {
-		done <- cmd.Wait()
-	}()
+	go func() { done <- cmd.Wait() }()
 
 	var waitErr error
 	select {
@@ -82,17 +73,12 @@ func Run(ctx context.Context, opts Options, name string, args ...string) (Result
 		}
 	}
 
-	res := Result{
-		Stdout:   stdoutBuf.Bytes(),
-		Stderr:   stderrBuf.Bytes(),
-		Duration: time.Since(start),
-	}
+	res := Result{Stdout: stdoutBuf.Bytes(), Stderr: stderrBuf.Bytes(), Duration: time.Since(start)}
 	if waitErr != nil {
 		var exitErr *exec.ExitError
+		res.ExitCode = -1
 		if errors.As(waitErr, &exitErr) {
 			res.ExitCode = exitErr.ExitCode()
-		} else {
-			res.ExitCode = -1
 		}
 		return res, waitErr
 	}
@@ -103,8 +89,7 @@ func killProcessGroup(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
-	pgid, err := syscall.Getpgid(cmd.Process.Pid)
-	if err == nil && pgid > 0 {
+	if pgid, err := syscall.Getpgid(cmd.Process.Pid); err == nil && pgid > 0 {
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 		return
 	}
@@ -112,11 +97,7 @@ func killProcessGroup(cmd *exec.Cmd) {
 	_ = cmd.Process.Kill()
 }
 
-// LookPath checks whether an executable exists on PATH.
 func LookPath(name string) (string, bool) {
 	p, err := exec.LookPath(name)
-	if err != nil {
-		return "", false
-	}
-	return p, true
+	return p, err == nil
 }

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"flag"
 	"fmt"
@@ -14,7 +15,6 @@ import (
 )
 
 func runUp(ctx context.Context, args []string, configPath string, stdin io.Reader, stdout, stderr io.Writer) int {
-	reordered := reorderFlags(args)
 	fs := flag.NewFlagSet("up", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
@@ -24,11 +24,10 @@ func runUp(ctx context.Context, args []string, configPath string, stdin io.Reade
 	includePre := fs.Bool("include-prerelease", false, "include prerelease versions when scanning")
 	noCache := fs.Bool("no-cache", false, "bypass local HTTP ETag cache")
 
-	if err := fs.Parse(reordered); err != nil {
+	if err := fs.Parse(reorderFlags(args)); err != nil {
 		return 2
 	}
 	targets := fs.Args()
-
 	if !*all && len(targets) == 0 {
 		fmt.Fprintln(stderr, "Usage: dew up [names...] [--all] [--dry-run] [--yes]")
 		fmt.Fprintln(stderr, "Specify one or more software names, or pass --all.")
@@ -61,14 +60,7 @@ func runUp(ctx context.Context, args []string, configPath string, stdin io.Reade
 	return executeUpgradePlan(ctx, eng, selected, *dryRun, *yes, stdin, stdout, stderr)
 }
 
-func executeUpgradePlan(
-	ctx context.Context,
-	eng *provider.Engine,
-	selected []model.Item,
-	dryRun, yes bool,
-	stdin io.Reader,
-	stdout, stderr io.Writer,
-) int {
+func executeUpgradePlan(ctx context.Context, eng *provider.Engine, selected []model.Item, dryRun, yes bool, stdin io.Reader, stdout, stderr io.Writer) int {
 	c := ansi{enabled: isTTY(stdout)}
 	printUpgradePlan(stdout, selected, c)
 
@@ -82,14 +74,12 @@ func executeUpgradePlan(
 			stdin = os.Stdin
 		}
 		fmt.Fprintf(stdout, "\nProceed with %d action(s)? [y/N]: ", len(selected))
-		reader := bufio.NewReader(stdin)
-		line, err := reader.ReadString('\n')
+		line, err := bufio.NewReader(stdin).ReadString('\n')
 		if err != nil && len(line) == 0 {
 			fmt.Fprintln(stdout, "Aborted.")
 			return 1
 		}
-		ans := strings.ToLower(strings.TrimSpace(line))
-		if ans != "y" && ans != "yes" {
+		if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
 			fmt.Fprintln(stdout, "Aborted.")
 			return 0
 		}
@@ -134,13 +124,7 @@ func printUpgradePlan(w io.Writer, items []model.Item, c ansi) {
 			modeStr = c.yellow("manual")
 			hasManual = true
 		}
-		rows = append(rows, []string{
-			it.Name,
-			string(it.Source),
-			formatVersionTransition(it, c),
-			modeStr,
-			describePlannedAction(it),
-		})
+		rows = append(rows, []string{it.Name, string(it.Source), formatVersionTransition(it, c), modeStr, describePlannedAction(it)})
 	}
 	writeTable(w, "  ", []string{"NAME", "SOURCE", "VERSION", "MODE", "ACTION"}, rows, c)
 
@@ -153,25 +137,14 @@ func printUpgradePlan(w io.Writer, items []model.Item, c ansi) {
 func describePlannedAction(it model.Item) string {
 	switch it.Source {
 	case model.SourceBrewCask:
-		pkg := it.PackageID
-		if pkg == "" {
-			pkg = it.Name
-		}
-		return "brew upgrade --cask " + pkg
+		return "brew upgrade --cask " + cmp.Or(it.PackageID, it.Name)
 	case model.SourceBrewFormula:
-		pkg := it.PackageID
-		if pkg == "" {
-			pkg = it.Name
-		}
-		return "brew upgrade " + pkg
+		return "brew upgrade " + cmp.Or(it.PackageID, it.Name)
 	case model.SourceMAS:
 		return "mas upgrade " + it.PackageID
 	case model.SourceSparkle:
-		if it.DownloadURL != "" {
-			return "open " + it.DownloadURL
-		}
-		if it.ReleaseURL != "" {
-			return "open " + it.ReleaseURL
+		if u := cmp.Or(it.DownloadURL, it.ReleaseURL); u != "" {
+			return "open " + u
 		}
 		return "update inside app"
 	case model.SourceRegistry:
@@ -184,10 +157,8 @@ func describePlannedAction(it model.Item) string {
 		if it.ReleaseURL != "" {
 			return "open " + it.ReleaseURL
 		}
-		return "manual"
-	default:
-		return "manual"
 	}
+	return "manual"
 }
 
 func selectUpgradeItems(items []model.Item, targets []string, all bool) (selected, skippedPinned []model.Item, missing []string) {
@@ -202,7 +173,7 @@ func selectUpgradeItems(items []model.Item, targets []string, all bool) (selecte
 
 	seen := make(map[string]bool)
 	for _, raw := range targets {
-		q := strings.ToLower(strings.TrimSpace(raw))
+		q := strings.TrimSpace(raw)
 		if q == "" {
 			continue
 		}
@@ -217,16 +188,13 @@ func selectUpgradeItems(items []model.Item, targets []string, all bool) (selecte
 					skippedPinned = append(skippedPinned, it)
 				}
 				matched = true
-				continue
+			} else if it.Status == model.StatusOutdated {
+				if !seen[it.ID] {
+					seen[it.ID] = true
+					selected = append(selected, it)
+				}
+				matched = true
 			}
-			if it.Status != model.StatusOutdated {
-				continue
-			}
-			if !seen[it.ID] {
-				seen[it.ID] = true
-				selected = append(selected, it)
-			}
-			matched = true
 		}
 		if !matched {
 			missing = append(missing, raw)
@@ -236,14 +204,11 @@ func selectUpgradeItems(items []model.Item, targets []string, all bool) (selecte
 }
 
 func matchesQuery(it model.Item, q string) bool {
-	return strings.ToLower(it.ID) == q ||
-		strings.ToLower(it.Name) == q ||
-		strings.ToLower(it.PackageID) == q ||
-		strings.ToLower(it.BundleID) == q
+	return strings.EqualFold(it.ID, q) || strings.EqualFold(it.Name, q) ||
+		strings.EqualFold(it.PackageID, q) || strings.EqualFold(it.BundleID, q)
 }
 
-// reorderFlags moves boolean/value flags before positional arguments so
-// `dew up codex --dry-run` works identically to `dew up --dry-run codex`.
+// Move flags before positional args so `dew up codex --dry-run` works with stdlib flag.
 func reorderFlags(args []string) []string {
 	var flags, pos []string
 	for _, a := range args {

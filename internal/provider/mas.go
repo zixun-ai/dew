@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -14,99 +15,64 @@ import (
 )
 
 var (
-	// Matches: "497799835  Xcode (15.4 -> 16.0)"
+	// e.g. "497799835  Xcode (15.4 -> 16.0)"
 	masOutdatedRe = regexp.MustCompile(`^\s*(\d+)\s+(.+?)\s+\(([^()]+?)\s*->\s*([^()]+?)\)\s*$`)
-	// Matches: "497799835  Xcode  (15.4)"
+	// e.g. "497799835  Xcode  (15.4)"
 	masListRe = regexp.MustCompile(`^\s*(\d+)\s+(.+?)\s+\(([^()]+?)\)\s*$`)
 )
 
-// MASProvider integrates with the Mac App Store via `mas` when installed.
 type MASProvider struct {
-	Timeout time.Duration
-	RunFunc func(ctx context.Context, opts execx.Options, name string, args ...string) (execx.Result, error)
+	Timeout      time.Duration
+	LookPathFunc func(string) (string, bool)
+	RunFunc      func(ctx context.Context, opts execx.Options, name string, args ...string) (execx.Result, error)
 }
 
 func NewMASProvider() *MASProvider {
-	return &MASProvider{
-		Timeout: 20 * time.Second,
-		RunFunc: execx.Run,
-	}
+	return &MASProvider{Timeout: 20 * time.Second, LookPathFunc: execx.LookPath, RunFunc: execx.Run}
 }
 
-func (p *MASProvider) Name() model.Source {
-	return model.SourceMAS
-}
+func (p *MASProvider) Name() model.Source { return model.SourceMAS }
 
-func (p *MASProvider) Check(ctx context.Context, opts Options) Result {
+func (p *MASProvider) Check(ctx context.Context, opts Options) (res Result) {
 	start := time.Now()
-	res := Result{Source: model.SourceMAS}
+	res.Source = model.SourceMAS
+	defer func() { res.Duration = time.Since(start) }()
 
-	if p.RunFunc == nil {
-		if _, ok := execx.LookPath("mas"); !ok {
-			res.Available = false
-			res.Skipped = "mas CLI not found (install via 'brew install mas' to check App Store updates)"
-			res.Duration = time.Since(start)
-			return res
-		}
-	} else {
-		// In live mode (NewMASProvider sets RunFunc = execx.Run), check LookPath too.
-		if _, ok := execx.LookPath("mas"); !ok && isDefaultExecx(p.RunFunc) {
-			res.Available = false
-			res.Skipped = "mas CLI not found (install via 'brew install mas' to check App Store updates)"
-			res.Duration = time.Since(start)
-			return res
-		}
+	if _, ok := resolveLookPath(p.LookPathFunc)("mas"); !ok {
+		res.Skipped = "mas CLI not found (install via 'brew install mas' to check App Store updates)"
+		return res
 	}
 	res.Available = true
 
-	timeout := p.Timeout
-	if timeout <= 0 {
-		timeout = 20 * time.Second
-	}
-	runner := p.RunFunc
-	if runner == nil {
-		runner = execx.Run
-	}
+	runOpts := execx.Options{Timeout: resolveTimeout(p.Timeout, 20*time.Second)}
+	run := resolveRunner(p.RunFunc)
 
-	listOut, listErr := runner(ctx, execx.Options{Timeout: timeout}, "mas", "list")
+	listOut, listErr := run(ctx, runOpts, "mas", "list")
 	if listErr != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("mas list failed: %v", listErr))
 	}
-
-	outdatedOut, outdatedErr := runner(ctx, execx.Options{Timeout: timeout}, "mas", "outdated")
+	outdatedOut, outdatedErr := run(ctx, runOpts, "mas", "outdated")
 	if outdatedErr != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("mas outdated failed: %v", outdatedErr))
 	}
 
 	res.Items = ParseMASOutput(listOut.Stdout, outdatedOut.Stdout, opts.Apps)
-	res.Duration = time.Since(start)
 	return res
 }
 
 func (p *MASProvider) Upgrade(ctx context.Context, item model.Item, dryRun bool) (model.UpgradeAction, error) {
-	pkg := item.PackageID
-	if pkg == "" {
-		pkg = item.Name
-	}
+	pkg := cmp.Or(item.PackageID, item.Name)
 	cmdStr := "mas upgrade " + pkg
 	action := model.UpgradeAction{
-		ItemID:  item.ID,
-		Name:    item.Name,
-		Source:  model.SourceMAS,
-		Mode:    model.UpgradeAuto,
-		Command: cmdStr,
-		DryRun:  dryRun,
+		ItemID: item.ID, Name: item.Name, Source: model.SourceMAS,
+		Mode: model.UpgradeAuto, Command: cmdStr, DryRun: dryRun,
 	}
 	if dryRun {
 		action.Message = "dry-run: would run " + cmdStr
 		return action, nil
 	}
 
-	runner := p.RunFunc
-	if runner == nil {
-		runner = execx.Run
-	}
-	_, err := runner(ctx, execx.Options{
+	_, err := resolveRunner(p.RunFunc)(ctx, execx.Options{
 		Timeout: 15 * time.Minute,
 		Stdout:  os.Stdout,
 		Stderr:  os.Stderr,
@@ -119,7 +85,6 @@ func (p *MASProvider) Upgrade(ctx context.Context, item model.Item, dryRun bool)
 	return action, nil
 }
 
-// ParseMASOutput merges `mas list` and `mas outdated` output and enriches items from local _MASReceipt apps.
 func ParseMASOutput(listRaw, outdatedRaw []byte, apps []appscan.AppBundle) []model.Item {
 	masAppsByName := make(map[string]appscan.AppBundle)
 	for _, a := range apps {
@@ -128,12 +93,11 @@ func ParseMASOutput(listRaw, outdatedRaw []byte, apps []appscan.AppBundle) []mod
 		}
 	}
 
-	outdatedByID := make(map[string]struct {
-		name, cur, latest string
-	})
+	type masOutdated struct{ name, cur, latest string }
+	outdatedByID := make(map[string]masOutdated)
 	for _, line := range strings.Split(string(outdatedRaw), "\n") {
 		if m := masOutdatedRe.FindStringSubmatch(line); m != nil {
-			outdatedByID[m[1]] = struct{ name, cur, latest string }{
+			outdatedByID[m[1]] = masOutdated{
 				name:   strings.TrimSpace(m[2]),
 				cur:    strings.TrimSpace(m[3]),
 				latest: strings.TrimSpace(m[4]),
@@ -143,69 +107,36 @@ func ParseMASOutput(listRaw, outdatedRaw []byte, apps []appscan.AppBundle) []mod
 
 	seen := make(map[string]bool)
 	var items []model.Item
+	addItem := func(id, name, cur, latest string, status model.Status) {
+		it := model.Item{
+			ID: "mas:" + id, Name: name, Source: model.SourceMAS, PackageID: id,
+			CurrentVersion: cur, LatestVersion: latest, Status: status, UpgradeMode: model.UpgradeAuto,
+		}
+		if app, ok := masAppsByName[strings.ToLower(name)]; ok {
+			it.BundleID, it.AppPath, it.CurrentBuild = app.BundleID, app.Path, app.BuildVersion
+		}
+		items = append(items, it)
+	}
 
 	for _, line := range strings.Split(string(listRaw), "\n") {
 		m := masListRe.FindStringSubmatch(line)
 		if m == nil {
 			continue
 		}
-		id := m[1]
-		name := strings.TrimSpace(m[2])
-		cur := strings.TrimSpace(m[3])
+		id, name, cur := m[1], strings.TrimSpace(m[2]), strings.TrimSpace(m[3])
 		seen[id] = true
-
-		latest := cur
-		status := model.StatusUpToDate
+		latest, status := cur, model.StatusUpToDate
 		if od, ok := outdatedByID[id]; ok {
-			cur = od.cur
-			latest = od.latest
-			status = model.StatusOutdated
+			cur, latest, status = od.cur, od.latest, model.StatusOutdated
 		}
-
-		it := model.Item{
-			ID:             "mas:" + id,
-			Name:           name,
-			Source:         model.SourceMAS,
-			PackageID:      id,
-			CurrentVersion: cur,
-			LatestVersion:  latest,
-			Status:         status,
-			UpgradeMode:    model.UpgradeAuto,
-		}
-		if app, ok := masAppsByName[strings.ToLower(name)]; ok {
-			it.BundleID = app.BundleID
-			it.AppPath = app.Path
-			it.CurrentBuild = app.BuildVersion
-		}
-		items = append(items, it)
+		addItem(id, name, cur, latest, status)
 	}
 
 	// Include any outdated items not returned by `mas list` (e.g. if list failed).
 	for id, od := range outdatedByID {
-		if seen[id] {
-			continue
+		if !seen[id] {
+			addItem(id, od.name, od.cur, od.latest, model.StatusOutdated)
 		}
-		it := model.Item{
-			ID:             "mas:" + id,
-			Name:           od.name,
-			Source:         model.SourceMAS,
-			PackageID:      id,
-			CurrentVersion: od.cur,
-			LatestVersion:  od.latest,
-			Status:         model.StatusOutdated,
-			UpgradeMode:    model.UpgradeAuto,
-		}
-		if app, ok := masAppsByName[strings.ToLower(od.name)]; ok {
-			it.BundleID = app.BundleID
-			it.AppPath = app.Path
-			it.CurrentBuild = app.BuildVersion
-		}
-		items = append(items, it)
 	}
-
 	return items
-}
-
-func isDefaultExecx(fn func(context.Context, execx.Options, string, ...string) (execx.Result, error)) bool {
-	return fmt.Sprintf("%p", fn) == fmt.Sprintf("%p", execx.Run)
 }
