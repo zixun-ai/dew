@@ -291,6 +291,7 @@ func ParseBrewJSON(infoRaw, outdatedRaw []byte, apps []appscan.AppBundle) ([]mod
 			LatestVersion:  latestVer,
 			Status:         status,
 			Pinned:         pinned,
+			IsDependency:   !onRequest,
 			UpgradeMode:    model.UpgradeAuto,
 			Note:           note,
 		})

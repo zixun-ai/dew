@@ -45,6 +45,7 @@ type Item struct {
 	LatestBuild      string      `json:"latest_build,omitempty"`
 	Status           Status      `json:"status"`
 	Pinned           bool        `json:"pinned"`
+	IsDependency     bool        `json:"is_dependency,omitempty"`
 	UpgradeMode      UpgradeMode `json:"upgrade_mode"`
 	ReleaseURL       string      `json:"release_url,omitempty"`
 	DownloadURL      string      `json:"download_url,omitempty"`

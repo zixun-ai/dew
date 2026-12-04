@@ -43,7 +43,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `dew — local-first, zero-telemetry macOS software update manager
 
 Usage:
-  dew check [--json] [--include-prerelease] [--no-cache]
+  dew check [--json] [--deps] [--include-prerelease] [--no-cache]
   dew up [names...] [--all] [--dry-run] [--yes]
   dew pin <name>
   dew unpin <name>

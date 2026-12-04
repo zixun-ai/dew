@@ -178,3 +178,47 @@ func TestWriteTableCJKAndEmojiAlignment(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderCheckReportFoldsDependencyFormulae(t *testing.T) {
+	rep := model.CheckReport{
+		SchemaVersion: model.SchemaVersion,
+		Summary:       model.Summary{Scanned: 3, Outdated: 3},
+		Items: []model.Item{
+			{ID: "brew-formula:go", Name: "go", Source: model.SourceBrewFormula, CurrentVersion: "1.25.6", LatestVersion: "1.27.4", Status: model.StatusOutdated, IsDependency: false},
+			{ID: "brew-formula:abseil", Name: "abseil", Source: model.SourceBrewFormula, CurrentVersion: "20260107.1", LatestVersion: "20260817.0", Status: model.StatusOutdated, IsDependency: true, Note: "dependency"},
+			{ID: "brew-formula:brotli", Name: "brotli", Source: model.SourceBrewFormula, CurrentVersion: "1.2.0", LatestVersion: "1.2.1", Status: model.StatusOutdated, IsDependency: true, Note: "dependency"},
+		},
+	}
+
+	var folded bytes.Buffer
+	renderCheckReport(&folded, rep, false, false)
+	if strings.Contains(folded.String(), "abseil") || strings.Contains(folded.String(), "brotli") {
+		t.Fatalf("folded output must hide dependency formulae:\n%s", folded.String())
+	}
+	if !strings.Contains(folded.String(), "+ 2 dependency formulae outdated (run 'dew check --deps' to expand)") {
+		t.Fatalf("folded output missing dependency summary:\n%s", folded.String())
+	}
+	if !strings.Contains(folded.String(), "go") {
+		t.Fatalf("folded output must still show direct formula 'go':\n%s", folded.String())
+	}
+
+	var expanded bytes.Buffer
+	renderCheckReport(&expanded, rep, false, true)
+	if !strings.Contains(expanded.String(), "abseil") || !strings.Contains(expanded.String(), "brotli") {
+		t.Fatalf("--deps output must show all dependency formulae:\n%s", expanded.String())
+	}
+}
+
+func TestProgressWriterOverwritesAndClears(t *testing.T) {
+	var buf bytes.Buffer
+	pw := newProgressWriter(&buf, 2)
+	pw.Update(1, 2, model.SourceSparkle)
+	pw.Update(2, 2, model.SourceBrewCask)
+	pw.Clear()
+	out := buf.String()
+	if !strings.Contains(out, "\r\x1b[KScanning (0/2)...") ||
+		!strings.Contains(out, "\r\x1b[KScanning (1/2) — sparkle...") ||
+		!strings.HasSuffix(out, "\r\x1b[K") {
+		t.Fatalf("unexpected progress output: %q", out)
+	}
+}

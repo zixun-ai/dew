@@ -21,7 +21,7 @@ var (
 		{model.SourceMAS, "Mac App Store"},
 		{model.SourceBrewCask, "Homebrew Casks"},
 		{model.SourceSparkle, "macOS Apps (Sparkle)"},
-		{model.SourceRegistry, "AI & Dev CLIs"},
+		{model.SourceRegistry, "Registry (Apps & CLIs)"},
 		{model.SourceBrewFormula, "Homebrew Formulae"},
 	}
 )
@@ -114,7 +114,7 @@ func visibleWidth(s string) int {
 	return w
 }
 
-func renderCheckReport(w io.Writer, r model.CheckReport, color bool) {
+func renderCheckReport(w io.Writer, r model.CheckReport, color, showDeps bool) {
 	c := ansi{enabled: color}
 	bySource := make(map[model.Source][]model.Item)
 	for _, it := range r.Items {
@@ -133,21 +133,39 @@ func renderCheckReport(w io.Writer, r model.CheckReport, color bool) {
 			fmt.Fprintln(w)
 		}
 		printedAny = true
-		fmt.Fprintf(w, "%s %s\n", c.bold(g.title), c.dim(fmt.Sprintf("(%d)", len(items))))
 
-		rows := make([][]string, 0, len(items))
-		for _, it := range items {
-			srcText := string(it.Source)
-			if len(it.SecondarySources) > 0 {
-				sec := make([]string, len(it.SecondarySources))
-				for i, s := range it.SecondarySources {
-					sec[i] = string(s)
+		visible := items
+		hiddenDeps := 0
+		if g.src == model.SourceBrewFormula && !showDeps {
+			visible = make([]model.Item, 0, len(items))
+			for _, it := range items {
+				if it.IsDependency {
+					hiddenDeps++
+				} else {
+					visible = append(visible, it)
 				}
-				srcText += " +" + strings.Join(sec, ",")
 			}
-			rows = append(rows, []string{it.Name, srcText, formatVersionTransition(it, c), formatStatus(it, c)})
 		}
-		writeTable(w, "  ", []string{"NAME", "SOURCE", "VERSION", "STATUS"}, rows, c)
+
+		fmt.Fprintf(w, "%s %s\n", c.bold(g.title), c.dim(fmt.Sprintf("(%d)", len(items))))
+		if len(visible) > 0 {
+			rows := make([][]string, 0, len(visible))
+			for _, it := range visible {
+				srcText := string(it.Source)
+				if len(it.SecondarySources) > 0 {
+					sec := make([]string, len(it.SecondarySources))
+					for i, s := range it.SecondarySources {
+						sec[i] = string(s)
+					}
+					srcText += " +" + strings.Join(sec, ",")
+				}
+				rows = append(rows, []string{it.Name, srcText, formatVersionTransition(it, c), formatStatus(it, c)})
+			}
+			writeTable(w, "  ", []string{"NAME", "SOURCE", "VERSION", "STATUS"}, rows, c)
+		}
+		if hiddenDeps > 0 {
+			fmt.Fprintf(w, "  %s\n", c.dim(fmt.Sprintf("+ %d dependency formulae outdated (run 'dew check --deps' to expand)", hiddenDeps)))
+		}
 	}
 
 	if !printedAny {

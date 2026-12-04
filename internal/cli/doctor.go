@@ -37,6 +37,7 @@ type doctorReport struct {
 	TotalApps        int
 	BrewCaskApps     int
 	SparkleApps      int
+	RegistryApps     int
 	MASReceiptApps   int
 	PermErrorApps    []appscan.AppBundle
 	ParseErrorApps   []appscan.AppBundle
@@ -101,6 +102,8 @@ func collectDoctor(ctx context.Context, configPath string) doctorReport {
 		}
 	}
 
+	regBundleIDs := provider.RegistryBundleIDs()
+
 	for _, app := range apps {
 		if app.PermissionErr != "" {
 			rep.PermErrorApps = append(rep.PermErrorApps, app)
@@ -112,6 +115,7 @@ func collectDoctor(ctx context.Context, configPath string) doctorReport {
 		isBrew := (app.BundleID != "" && brewBundleIDs[strings.ToLower(app.BundleID)]) ||
 			brewAppPaths[strings.ToLower(app.CanonicalPath)]
 		isSparkle := app.SUFeedURL != ""
+		isRegistry := !isMAS && !isBrew && !isSparkle && app.BundleID != "" && regBundleIDs[strings.ToLower(app.BundleID)]
 
 		if isMAS {
 			rep.MASReceiptApps++
@@ -122,7 +126,10 @@ func collectDoctor(ctx context.Context, configPath string) doctorReport {
 		if isSparkle {
 			rep.SparkleApps++
 		}
-		if !isMAS && !isBrew && !isSparkle {
+		if isRegistry {
+			rep.RegistryApps++
+		}
+		if !isMAS && !isBrew && !isSparkle && !isRegistry {
 			if strings.HasPrefix(strings.ToLower(app.BundleID), "com.apple.") {
 				rep.AppleBuiltinApps++
 				continue
@@ -231,8 +238,8 @@ func renderDoctor(w io.Writer, r doctorReport, c ansi) {
 	}
 
 	fmt.Fprintf(w, "\n%s\n", c.bold("Applications Coverage"))
-	fmt.Fprintf(w, "  %s scanned %d bundles: %d brew-cask, %d sparkle, %d app-store, %d apple-builtin, %d unrecognized\n",
-		okMark, r.TotalApps, r.BrewCaskApps, r.SparkleApps, r.MASReceiptApps, r.AppleBuiltinApps, len(r.UnrecognizedApps))
+	fmt.Fprintf(w, "  %s scanned %d bundles: %d brew-cask, %d sparkle, %d registry, %d app-store, %d apple-builtin, %d unrecognized\n",
+		okMark, r.TotalApps, r.BrewCaskApps, r.SparkleApps, r.RegistryApps, r.MASReceiptApps, r.AppleBuiltinApps, len(r.UnrecognizedApps))
 
 	if len(r.PermErrorApps) > 0 {
 		fmt.Fprintf(w, "  %s permission denied reading Info.plist (%d):\n", errMark, len(r.PermErrorApps))
@@ -249,7 +256,7 @@ func renderDoctor(w io.Writer, r doctorReport, c ansi) {
 		}
 	}
 	if len(r.UnrecognizedApps) > 0 {
-		fmt.Fprintf(w, "  %s unrecognized third-party apps (%d, no brew-cask / sparkle / App Store receipt):\n",
+		fmt.Fprintf(w, "  %s unrecognized third-party apps (%d, no brew-cask / sparkle / registry / App Store receipt):\n",
 			warnMark, len(r.UnrecognizedApps))
 		for _, a := range r.UnrecognizedApps {
 			fmt.Fprintf(w, "    - %s %s %s\n", a.Name, c.dim(cmp.Or(a.ShortVersion, a.BuildVersion)), c.dim("("+a.BundleID+")"))

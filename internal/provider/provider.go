@@ -38,9 +38,10 @@ type Provider interface {
 }
 
 type Engine struct {
-	Providers []Provider
-	AppDirs   []string
-	Pinned    map[string]bool
+	Providers  []Provider
+	AppDirs    []string
+	Pinned     map[string]bool
+	OnProgress func(done, total int, src model.Source)
 }
 
 var (
@@ -68,7 +69,12 @@ func (e *Engine) Check(ctx context.Context, includePrerelease, noCache bool) mod
 	}
 
 	results := make([]Result, len(e.Providers))
-	var wg sync.WaitGroup
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		done int
+	)
+	total := len(e.Providers)
 	for i, p := range e.Providers {
 		wg.Add(1)
 		go func(idx int, prov Provider) {
@@ -78,6 +84,13 @@ func (e *Engine) Check(ctx context.Context, includePrerelease, noCache bool) mod
 			res.Source = cmp.Or(res.Source, prov.Name())
 			res.Duration = cmp.Or(res.Duration, time.Since(start))
 			results[idx] = res
+			if e.OnProgress != nil {
+				mu.Lock()
+				done++
+				d := done
+				mu.Unlock()
+				e.OnProgress(d, total, res.Source)
+			}
 		}(i, p)
 	}
 	wg.Wait()
