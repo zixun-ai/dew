@@ -4,6 +4,10 @@
 
 It checks macOS GUI apps and developer/AI CLI tools in one pass, deduplicates overlapping sources, prints aligned terminal tables, and emits a stable `--json` report (`schema_version: 1`) for scripts, agents, or a future GUI client.
 
+<p align="center">
+  <img src="docs/assets/dew-check-hero.png" alt="dew check output showing outdated updates across Mac App Store, Homebrew, Sparkle, and Registry" width="760">
+</p>
+
 ## What It Checks
 
 | Source | Mechanism | Upgrade Mode (v0.1) |
@@ -74,45 +78,48 @@ go test -race ./...
 Read-only concurrent scan with local HTTP caching under `~/Library/Caches/dew/http/` (5-minute freshness TTL with conditional ETag / Last-Modified revalidation after expiry). Each upstream lookup gets 12 seconds; a fast failure (connection reset, 5xx) is retried once. If a feed or API stays unreachable or too slow, `dew` reuses the last cached answer and says so in the item note or a `warn:` line instead of reporting an error. `mas outdated`, which queries the App Store and takes seconds, is cached for 5 minutes in `~/Library/Caches/dew/mas-outdated.json`; the entry is dropped as soon as `mas list` changes, so an app updated anywhere is rechecked. If `mas outdated` fails, App Store apps show as `error` rather than up to date. Casks that update themselves (`auto_updates`) are compared using the version in the installed app's `Info.plist` once it is newer than what Homebrew recorded, so an app that already updated in-app is not reported outdated forever; if `brew outdated` fails, those casks show as `error`. CLI `--version` probes get 10 seconds and their output is cached in `~/Library/Caches/dew/cli-versions.json`, keyed on the binary's path, size and modification time, so only an upgraded or new CLI is probed again. Outdated Homebrew dependency formulae are folded into one summary line by default; pass `--deps` to expand them. When `stdout` is a TTY, a single-line progress indicator updates on `stderr` and clears before printing results; pipes and `--json` emit nothing to `stderr`. If the scan is interrupted (Ctrl-C or SIGTERM), `dew` prints no report and exits with status 130, so scripts never read a partial result as complete.
 
 ```text
-$ ./dew check
+$ dew check
+Mac App Store (2)
+  NAME        SOURCE  VERSION            STATUS
+  GarageBand  mas     10.4.12 → 10.4.15  outdated
+  iMovie      mas     10.4.3 → 10.4.6    outdated
+
 Homebrew Casks (6)
-  NAME              SOURCE              VERSION            STATUS
-  1Password CLI     brew-cask           2.32.0 → 2.43.0    outdated
-  calibre           brew-cask           9.12.0 → 9.19.0    outdated
-  CodexBar          brew-cask +sparkle  0.71.1 → 0.85.0    outdated
-  draw.io Desktop   brew-cask           32.6.10 → 32.8.0   outdated · auto_updates
-  Google Cloud CLI  brew-cask           561.0.0 → 594.0.1  outdated · auto_updates
-  Tailscale         brew-cask           1.104.7 → 1.106.4  outdated · auto_updates
+  NAME              SOURCE               VERSION            STATUS
+  1Password CLI     brew-cask            2.32.0 → 2.43.0    outdated
+  calibre           brew-cask +registry  9.12.0 → 9.20.0    outdated
+  CodexBar          brew-cask +sparkle   0.71.1 → 0.85.0    outdated
+  draw.io Desktop   brew-cask +registry  32.6.10 → 32.8.0   outdated · auto_updates
+  Google Cloud CLI  brew-cask            561.0.0 → 594.0.1  outdated · auto_updates
+  Tailscale         brew-cask +registry  1.104.7 → 1.106.4  outdated · auto_updates
 
-macOS Apps (Sparkle) (3)
-  NAME  SOURCE   VERSION                      STATUS
-  Dia   sparkle  1.59.0 → 1.60.1              manual · edDSA signed
-  Mole  sparkle  1.12.1 → 1.22.0              manual · edDSA signed
-  Rex   sparkle  1.0.0 (2256) → 1.0.0 (2275)  manual · edDSA signed
+macOS Apps (Sparkle) (2)
+  NAME  SOURCE   VERSION          STATUS
+  Mole  sparkle  1.12.1 → 1.22.0  manual · edDSA signed
+  Rex   sparkle  1.0.0 → 1.0.1    manual · edDSA signed
 
-Registry (Apps & CLIs) (17)
+Registry (Apps & CLIs) (18)
   NAME                SOURCE    VERSION                         STATUS
+  ChatGPT             registry  26.1120.50957 → 26.1123.101703  manual · brew cask catalog
   Codex CLI           registry  0.167.0 → 0.174.0               outdated · npm global
   Gemini CLI          registry  0.40.0 → 0.72.0                 outdated · npm global
   Google Chrome       registry  158.0.8127.37 → 158.0.8127.108  manual · brew cask catalog
   OpenCode            registry  1.18.32 → 1.19.6                outdated · npm global
-  QGIS                registry  3.44.15 → 3.44.16               manual
   Visual Studio Code  registry  1.148.0 → 1.149.0               manual
-  WeChat              registry  4.2.0 → 4.2.1.12                manual · brew cask catalog
+  Zotero              registry  9.0.6 → 10.0.9                  manual · brew cask catalog
   ...
 
 Homebrew Formulae (64)
-  NAME         SOURCE                  VERSION            STATUS
-  btop         brew-formula            1.4.6 → 1.4.8      outdated
-  ffmpeg       brew-formula            8.1.2_1 → 9.1      outdated
-  gh           brew-formula +registry  2.95.0 → 2.106.0   outdated
-  go           brew-formula            1.25.6 → 1.27.4    outdated
+  NAME      SOURCE                  VERSION           STATUS
+  ffmpeg    brew-formula            8.1.2_1 → 9.1     outdated
+  gh        brew-formula +registry  2.95.0 → 2.106.1  outdated
+  go        brew-formula            1.25.6 → 1.27.4   outdated
+  starship  brew-formula            1.24.2 → 1.27.0   outdated
+  tmux      brew-formula            3.6a → 3.8        outdated
   ...
-  + 52 dependency formulae outdated (run 'dew check --deps' to expand)
+  + 53 dependency formulae outdated (run 'dew check --deps' to expand)
 
-note: mas: mas CLI not found (install via 'brew install mas' to check App Store updates)
-
-Scanned 149 items, 89 outdated
+Scanned 163 items, 92 outdated
 ```
 
 Flags:
