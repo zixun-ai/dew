@@ -32,7 +32,7 @@ jobs:
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
 
       - name: go vet
-        run: go vet ./...
+        run: go vet ./... && go vet -tags live ./internal/e2e/
 
       - name: go test
         run: go test -race -count=1 ./...
@@ -43,23 +43,10 @@ jobs:
           file ./dew
           ./dew version
 
-      - name: dew check --json on a clean runner
-        run: |
-          ./dew check --json > check.json 2> check.stderr
-          test ! -s check.stderr || { cat check.stderr; exit 1; }
-          jq -e '.schema_version == 1' check.json
-          dup=$(jq -r '.items[].id' check.json | sort | uniq -d)
-          test -z "$dup" || { echo "duplicate ids: $dup"; exit 1; }
-          jq '.summary, [.providers[] | {source, available, skipped, duration_ms, warnings}]' check.json
-
-      - name: dew check (table)
-        run: ./dew check --deps
-
-      - name: dew doctor
-        run: ./dew doctor
-
-      - name: dew up --all --dry-run
-        run: ./dew up --all --dry-run
+      - name: live checks (check/doctor output, dry-run side effects, network hosts)
+        env:
+          DEW_E2E_REPORT: ${{ github.workspace }}/check.json
+        run: go test -tags live -count=1 -v ./internal/e2e/
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -37,13 +37,16 @@ type Options struct {
 	Stderr io.Writer
 }
 
+// ErrNoTimeout is returned when Options.Timeout is not set: every external command needs a bound.
+var ErrNoTimeout = errors.New("execx: Options.Timeout must be > 0")
+
 // Run executes name inside its own process group (Setpgid: true) and kills -pgid on cancel/timeout.
 func Run(ctx context.Context, opts Options, name string, args ...string) (Result, error) {
-	if opts.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
-		defer cancel()
+	if opts.Timeout <= 0 {
+		return Result{ExitCode: -1}, fmt.Errorf("run %s: %w", name, ErrNoTimeout)
 	}
+	ctx, cancel := context.WithTimeout(ctx, opts.Timeout)
+	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return Result{ExitCode: -1}, fmt.Errorf("command %s canceled: %w", name, err)
 	}

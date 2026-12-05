@@ -25,6 +25,13 @@ func TestRunSuccess(t *testing.T) {
 	}
 }
 
+func TestRunRequiresTimeout(t *testing.T) {
+	_, err := Run(context.Background(), Options{}, "echo", "never runs")
+	if !errors.Is(err, ErrNoTimeout) {
+		t.Fatalf("Run without a timeout: err = %v, want ErrNoTimeout", err)
+	}
+}
+
 func TestRunTimeoutKillsProcessGroup(t *testing.T) {
 	// Spawn a shell that spawns a background sleep child and prints child PID.
 	// When the timeout triggers, both the shell and its child must be terminated.
