@@ -45,8 +45,8 @@ Recent Homebrew versions only load formulae from third-party taps you trust. If 
 Or download the archive for your Mac from the [Releases](https://github.com/zixun-ai/dew/releases) page (`arm64` for Apple Silicon, `amd64` for Intel), check it against `checksums.txt`, and put `dew` on your `PATH`:
 
 ```bash
-tar -xzf dew_0.1.3_darwin_arm64.tar.gz
-sudo mv dew_0.1.3_darwin_arm64/dew /usr/local/bin/
+tar -xzf dew_0.1.4_darwin_arm64.tar.gz
+sudo mv dew_0.1.4_darwin_arm64/dew /usr/local/bin/
 dew version
 ```
 
@@ -71,7 +71,7 @@ go test -race ./...
 
 ### `dew check`
 
-Read-only concurrent scan with local HTTP caching under `~/Library/Caches/dew/http/` (5-minute freshness TTL with conditional ETag / Last-Modified revalidation after expiry). Each upstream lookup gets 12 seconds; a fast failure (connection reset, 5xx) is retried once. If a feed or API stays unreachable or too slow, `dew` reuses the last cached answer and says so in the item note or a `warn:` line instead of reporting an error. `mas outdated`, which queries the App Store and takes seconds, is cached for 5 minutes in `~/Library/Caches/dew/mas-outdated.json`; the entry is dropped as soon as `mas list` changes, so an app updated anywhere is rechecked. If `mas outdated` fails, App Store apps show as `error` rather than up to date. Outdated Homebrew dependency formulae are folded into one summary line by default; pass `--deps` to expand them. When `stdout` is a TTY, a single-line progress indicator updates on `stderr` and clears before printing results; pipes and `--json` emit nothing to `stderr`. If the scan is interrupted (Ctrl-C or SIGTERM), `dew` prints no report and exits with status 130, so scripts never read a partial result as complete.
+Read-only concurrent scan with local HTTP caching under `~/Library/Caches/dew/http/` (5-minute freshness TTL with conditional ETag / Last-Modified revalidation after expiry). Each upstream lookup gets 12 seconds; a fast failure (connection reset, 5xx) is retried once. If a feed or API stays unreachable or too slow, `dew` reuses the last cached answer and says so in the item note or a `warn:` line instead of reporting an error. `mas outdated`, which queries the App Store and takes seconds, is cached for 5 minutes in `~/Library/Caches/dew/mas-outdated.json`; the entry is dropped as soon as `mas list` changes, so an app updated anywhere is rechecked. If `mas outdated` fails, App Store apps show as `error` rather than up to date. Casks that update themselves (`auto_updates`) are compared using the version in the installed app's `Info.plist` once it is newer than what Homebrew recorded, so an app that already updated in-app is not reported outdated forever; if `brew outdated` fails, those casks show as `error`. CLI `--version` probes get 10 seconds and their output is cached in `~/Library/Caches/dew/cli-versions.json`, keyed on the binary's path, size and modification time, so only an upgraded or new CLI is probed again. Outdated Homebrew dependency formulae are folded into one summary line by default; pass `--deps` to expand them. When `stdout` is a TTY, a single-line progress indicator updates on `stderr` and clears before printing results; pipes and `--json` emit nothing to `stderr`. If the scan is interrupted (Ctrl-C or SIGTERM), `dew` prints no report and exits with status 130, so scripts never read a partial result as complete.
 
 ```text
 $ ./dew check
@@ -80,9 +80,9 @@ Homebrew Casks (6)
   1Password CLI     brew-cask           2.32.0 → 2.43.0    outdated
   calibre           brew-cask           9.12.0 → 9.19.0    outdated
   CodexBar          brew-cask +sparkle  0.71.1 → 0.85.0    outdated
-  draw.io Desktop   brew-cask           32.4.1 → 32.7.4    outdated · auto_updates
+  draw.io Desktop   brew-cask           32.6.10 → 32.8.0   outdated · auto_updates
   Google Cloud CLI  brew-cask           561.0.0 → 594.0.1  outdated · auto_updates
-  Tailscale         brew-cask           1.98.5 → 1.104.7   outdated · auto_updates
+  Tailscale         brew-cask           1.104.7 → 1.106.4  outdated · auto_updates
 
 macOS Apps (Sparkle) (3)
   NAME  SOURCE   VERSION                      STATUS
@@ -120,11 +120,16 @@ Flags:
 - `--json`: emit structured JSON (`schema_version: 1`, includes all items and `is_dependency`)
 - `--deps`: expand outdated dependency Homebrew formulae in table output
 - `--include-prerelease`: include beta, rc, nightly, and preview versions
-- `--no-cache`: bypass the local caches entirely (HTTP: no TTL, no ETag revalidation, no stale fallback; `mas outdated` always runs)
+- `--no-cache`: bypass the local caches entirely (HTTP: no TTL, no ETag revalidation, no stale fallback; `mas outdated` and CLI `--version` probes always run)
 
 ### `dew up`
 
 Previews the exact upgrade plan before executing anything. Pass `--dry-run` to inspect without making changes, or `--yes` to skip confirmation.
+
+- `dew up --all` selects only what `dew` upgrades itself (Homebrew, App Store, npm globals) and says how many manual items it skipped; add `--include-manual` to also open their download pages, or name a manual item to include just that one. Pinned items are listed as skipped.
+- All selected casks are upgraded by one `brew upgrade --cask …` call and all formulae by one `brew upgrade …` call (with `HOMEBREW_NO_AUTO_UPDATE=1`), so Homebrew fetches them in parallel. The plan lists the exact commands.
+- Upgrades run with your terminal attached, so a `.pkg` cask that needs `sudo` can ask for your password. Pressing Ctrl-C stops the running command and the rest of the plan (exit status 130).
+- CLIs installed globally with pnpm, bun or yarn stay manual, with the matching upgrade command as a hint, so `npm install -g` never installs a second copy.
 
 ```text
 $ ./dew up codexbar Mole opencode --dry-run
@@ -151,7 +156,7 @@ dew unpin CodexBar
 
 ### `dew doctor`
 
-Inspects local tools (`brew`, `mas`, `npm`), GitHub API rate-limit quota (reusing `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token`), `/Applications` plist readability and coverage (including ambiguous multi-cask bundle-ID matches), local Homebrew cask payload freshness (warns if older than 7 days to run `brew update` manually), and local cache/config state.
+Inspects local tools (`brew`, `mas`, `npm`), GitHub API rate-limit quota (reusing `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token`), `/Applications` plist readability and coverage (each bundle counted once, under its most authoritative source, so the numbers add up to the total; including ambiguous multi-cask bundle-ID matches), local Homebrew cask payload freshness (warns if older than 7 days to run `brew update` manually), and local cache/config state.
 
 ```text
 $ ./dew doctor
@@ -166,7 +171,7 @@ GitHub API
   ✓ authenticated via gh auth token (5000/5000 remaining, resets 18:32:21)
 
 Applications Coverage
-  ✓ scanned 53 bundles: 5 brew-cask, 6 sparkle, 27 registry, 8 app-store, 1 apple-builtin, 8 unrecognized
+  ✓ scanned 53 bundles: 5 brew-cask, 6 sparkle, 27 registry, 8 app-store, 1 apple-builtin, 0 ambiguous, 6 unrecognized
   ✓ no permission errors reading /Applications Info.plist
   ...
 

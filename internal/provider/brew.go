@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -78,20 +79,63 @@ func (p *BrewProvider) Check(ctx context.Context, opts Options) (res Result) {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("parse brew json: %v", err))
 		return res
 	}
+	if outdatedErr != nil {
+		// Without the greedy outdated list, an auto_updates cask always looks current.
+		// Formula status comes from `brew info` itself and stays trustworthy.
+		for i := range items {
+			if items[i].Source == model.SourceBrewCask && items[i].Status == model.StatusUpToDate {
+				items[i].Status, items[i].LatestVersion = model.StatusError, ""
+				items[i].Error = "update status unknown: brew outdated failed"
+			}
+		}
+	}
 	res.Items = items
 	res.Warnings = append(res.Warnings, warnings...)
 	return res
 }
 
-func (p *BrewProvider) Upgrade(ctx context.Context, item model.Item, dryRun bool) (model.UpgradeAction, error) {
-	pkg := cmp.Or(item.PackageID, item.Name)
-	args := []string{"upgrade", pkg}
-	if item.Source == model.SourceBrewCask {
-		args = []string{"upgrade", "--cask", pkg}
+// InstalledCasks lists installed casks matched to local bundles. It skips the slow
+// `brew outdated --greedy` query, which only update checks need.
+func (p *BrewProvider) InstalledCasks(ctx context.Context, apps []appscan.AppBundle) ([]model.Item, error) {
+	runOpts := execx.Options{Env: brewEnv, Timeout: resolveTimeout(p.Timeout, 20*time.Second)}
+	out, err := resolveRunner(p.RunFunc)(ctx, runOpts, "brew", "info", "--json=v2", "--installed")
+	if err != nil {
+		return nil, err
 	}
+	items, _, err := ParseBrewJSON(out.Stdout, nil, apps)
+	return slices.DeleteFunc(items, func(it model.Item) bool { return it.Source != model.SourceBrewCask }), err
+}
+
+func (p *BrewProvider) Upgrade(ctx context.Context, item model.Item, dryRun bool) (model.UpgradeAction, error) {
+	return p.UpgradeBatch(ctx, []model.Item{item}, dryRun)
+}
+
+// BrewUpgradeArgs returns the arguments of the one `brew upgrade` call that upgrades
+// items, which must be all casks or all formulae.
+func BrewUpgradeArgs(items []model.Item) []string {
+	args := []string{"upgrade"}
+	if len(items) > 0 && items[0].Source == model.SourceBrewCask {
+		args = append(args, "--cask")
+	}
+	for _, it := range items {
+		args = append(args, cmp.Or(it.PackageID, it.Name))
+	}
+	return args
+}
+
+// UpgradeBatch upgrades all items in one `brew upgrade` call, so Homebrew fetches them
+// in parallel and auto-updates at most once (it is disabled here, matching the
+// index `dew check` read). The terminal is passed through for sudo password prompts
+// from .pkg casks.
+func (p *BrewProvider) UpgradeBatch(ctx context.Context, items []model.Item, dryRun bool) (model.UpgradeAction, error) {
+	args := BrewUpgradeArgs(items)
 	cmdStr := "brew " + strings.Join(args, " ")
+	ids, names := make([]string, len(items)), make([]string, len(items))
+	for i, it := range items {
+		ids[i], names[i] = it.ID, it.Name
+	}
 	action := model.UpgradeAction{
-		ItemID: item.ID, Name: item.Name, Source: item.Source,
+		ItemID: strings.Join(ids, ","), Name: strings.Join(names, ", "), Source: items[0].Source,
 		Mode: model.UpgradeAuto, Command: cmdStr, DryRun: dryRun,
 	}
 	if dryRun {
@@ -100,8 +144,9 @@ func (p *BrewProvider) Upgrade(ctx context.Context, item model.Item, dryRun bool
 	}
 
 	_, err := resolveRunner(p.RunFunc)(ctx, execx.Options{
-		Env:     []string{"HOMEBREW_NO_ENV_HINTS=1", "HOMEBREW_NO_ANALYTICS=1"},
-		Timeout: 10 * time.Minute,
+		Env:     brewEnv,
+		Timeout: 10 * time.Minute * time.Duration(len(items)),
+		Stdin:   os.Stdin,
 		Stdout:  os.Stdout,
 		Stderr:  os.Stderr,
 	}, "brew", args...)
@@ -232,15 +277,16 @@ func ParseBrewJSON(infoRaw, outdatedRaw []byte, apps []appscan.AppBundle) ([]mod
 			status = model.StatusOutdated
 		}
 
+		note := ""
+		if c.AutoUpdates != nil && *c.AutoUpdates {
+			note = "auto_updates"
+		}
+
 		appPath, binPath, quitIDs := extractCaskPaths(c.Artifacts)
 		var bundleID, curBuild string
 		if app, ok := matchLocalApp(appPath, quitIDs); ok {
 			bundleID, curBuild, appPath = app.BundleID, app.BuildVersion, app.Path
-		}
-
-		note := ""
-		if c.AutoUpdates != nil && *c.AutoUpdates {
-			note = "auto_updates"
+			curVer, status, note = calibrateWithLocalApp(app, curVer, latestVer, status, note)
 		}
 		status, note = guardBrewDowngrade(status, curVer, latestVer, note)
 
@@ -313,6 +359,29 @@ func ParseBrewJSON(infoRaw, outdatedRaw []byte, apps []appscan.AppBundle) ([]mod
 	}
 
 	return items, warnings, nil
+}
+
+// calibrateWithLocalApp prefers the installed bundle's version over Homebrew's install
+// record once the app has updated itself (typical for auto_updates casks), so it is not
+// reported outdated forever. Placeholder or unparsable bundle versions keep brew's record.
+func calibrateWithLocalApp(
+	app appscan.AppBundle, curVer, latestVer string, status model.Status, note string,
+) (string, model.Status, string) {
+	vsRecord, localVer, ok := version.CompareAppWithCask(app.ShortVersion, app.BuildVersion, caskVersionCore(curVer))
+	if !ok || vsRecord <= 0 {
+		return curVer, status, note
+	}
+	vsLatest, _, ok := version.CompareAppWithCask(app.ShortVersion, app.BuildVersion, caskVersionCore(latestVer))
+	if ok && vsLatest >= 0 && (status == model.StatusOutdated || status == model.StatusPinned) {
+		return localVer, model.StatusUpToDate, joinNote(note, "updated in-app; brew records "+curVer)
+	}
+	return localVer, status, note
+}
+
+// caskVersionCore drops Homebrew's ",<build>" suffix (e.g. "4.2.1,12345").
+func caskVersionCore(v string) string {
+	core, _, _ := strings.Cut(v, ",")
+	return strings.TrimSpace(core)
 }
 
 func guardBrewDowngrade(status model.Status, curVer, latestVer, note string) (model.Status, string) {

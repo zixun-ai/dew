@@ -29,8 +29,12 @@ type Options struct {
 	Env     []string
 	Dir     string
 	Timeout time.Duration
-	Stdout  io.Writer
-	Stderr  io.Writer
+	// Stdin is nil (/dev/null) for read-only checks. Upgrades pass os.Stdin: when it is
+	// the terminal, the command runs as the terminal's foreground process group so sudo
+	// can prompt for a password (see tty.go).
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
 }
 
 // Run executes name inside its own process group (Setpgid: true) and kills -pgid on cancel/timeout.
@@ -52,6 +56,11 @@ func Run(ctx context.Context, opts Options, name string, args ...string) (Result
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = pipeWaitDelay
+	cmd.Stdin = opts.Stdin
+	ttyFd := foregroundTTY(opts.Stdin)
+	if ttyFd >= 0 {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Foreground: true, Ctty: ttyFd}
+	}
 
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdoutBuf, &stderrBuf
@@ -63,6 +72,9 @@ func Run(ctx context.Context, opts Options, name string, args ...string) (Result
 	}
 
 	if err := cmd.Start(); err != nil {
+		if ttyFd >= 0 {
+			reclaimTerminal(ttyFd)
+		}
 		return Result{Duration: time.Since(start)}, fmt.Errorf("start %s: %w", name, err)
 	}
 
@@ -77,6 +89,15 @@ func Run(ctx context.Context, opts Options, name string, args ...string) (Result
 		waitErr = <-done
 		if ctx.Err() != nil {
 			waitErr = fmt.Errorf("command %s canceled: %w", name, ctx.Err())
+		}
+	}
+
+	if ttyFd >= 0 {
+		reclaimTerminal(ttyFd)
+		if waitErr != nil && ctx.Err() == nil && interruptedFromTerminal(cmd.ProcessState) {
+			// Background jobs in the group may have ignored the SIGINT.
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			waitErr = fmt.Errorf("command %s: %w", name, ErrInterrupted)
 		}
 	}
 

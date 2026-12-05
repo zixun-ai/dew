@@ -135,7 +135,7 @@ func ParseTOML(raw string) (Config, error) {
 		}
 		if inPinnedArray {
 			arrayBuf.WriteString(" " + trimmed)
-			if strings.Contains(trimmed, "]") {
+			if closesArray(trimmed) {
 				inPinnedArray = false
 				if err := addArray(arrayBuf.String(), idx+1); err != nil {
 					return cfg, err
@@ -161,7 +161,7 @@ func ParseTOML(raw string) (Config, error) {
 		if !strings.HasPrefix(val, "[") {
 			return cfg, fmt.Errorf("line %d: pinned must be an array", idx+1)
 		}
-		if strings.Contains(val, "]") {
+		if closesArray(val) {
 			if err := addArray(val, idx+1); err != nil {
 				return cfg, err
 			}
@@ -176,6 +176,25 @@ func ParseTOML(raw string) (Config, error) {
 		return cfg, fmt.Errorf("unterminated pinned array")
 	}
 	return cfg, nil
+}
+
+// closesArray reports whether line has a "]" outside quoted strings, so a pinned
+// name such as "Foo [beta]" does not end the array early.
+func closesArray(line string) bool {
+	var inDouble, inSingle bool
+	for i := 0; i < len(line); i++ {
+		switch ch := line[i]; {
+		case ch == '\\' && inDouble:
+			i++
+		case ch == '"' && !inSingle:
+			inDouble = !inDouble
+		case ch == '\'' && !inDouble:
+			inSingle = !inSingle
+		case ch == ']' && !inDouble && !inSingle:
+			return true
+		}
+	}
+	return false
 }
 
 func stripTOMLComment(line string) string {

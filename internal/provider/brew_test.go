@@ -2,8 +2,11 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"dew/internal/appscan"
@@ -154,5 +157,113 @@ func TestBrewProviderSkipsWhenCLIMissing(t *testing.T) {
 	res := p.Check(context.Background(), Options{})
 	if res.Available || res.Skipped == "" || ran {
 		t.Fatalf("expected clean skip when brew missing: avail=%v skipped=%q ran=%v", res.Available, res.Skipped, ran)
+	}
+}
+
+// tailscaleCask is an auto_updates cask that Homebrew installed at 1.98.5; the
+// app has since updated itself, so only its Info.plist knows the real version.
+func tailscaleCask(t *testing.T, local appscan.AppBundle) model.Item {
+	t.Helper()
+	info := []byte(`{"formulae":[],"casks":[{"token":"tailscale-app","name":["Tailscale"],
+		"version":"1.106.4","installed":"1.98.5","outdated":true,"auto_updates":true,
+		"artifacts":[{"app":["Tailscale.app"]}]}]}`)
+	outdated := []byte(`{"formulae":[],"casks":[{"name":"tailscale-app",
+		"installed_versions":["1.98.5"],"current_version":"1.106.4","pinned":false}]}`)
+	local.Name, local.Path, local.CanonicalPath = "Tailscale", "/Applications/Tailscale.app", "/Applications/Tailscale.app"
+	local.BundleID = "io.tailscale.ipn.macsys"
+	items, _, err := ParseBrewJSON(info, outdated, []appscan.AppBundle{local})
+	if err != nil || len(items) != 1 {
+		t.Fatalf("ParseBrewJSON: items=%v err=%v", items, err)
+	}
+	return items[0]
+}
+
+func TestBrewCaskCalibratesToLocalAppVersion(t *testing.T) {
+	tests := []struct {
+		name, short, build string
+		wantCur            string
+		wantStatus         model.Status
+		wantNote           string
+	}{
+		{"self-updated to an intermediate version", "1.104.7", "101.104.7", "1.104.7", model.StatusOutdated, "auto_updates"},
+		{"self-updated to the latest version", "1.106.4", "101.106.4", "1.106.4", model.StatusUpToDate,
+			"auto_updates; updated in-app; brew records 1.98.5"},
+		{"self-updated past the cask", "1.107.0", "101.107.0", "1.107.0", model.StatusUpToDate,
+			"auto_updates; updated in-app; brew records 1.98.5"},
+		{"placeholder Info.plist keeps brew's record", "1.0", "1.0", "1.98.5", model.StatusOutdated, "auto_updates"},
+		{"unparsable version keeps brew's record", "beta", "", "1.98.5", model.StatusOutdated, "auto_updates"},
+		{"older bundle keeps brew's record", "1.90.0", "", "1.98.5", model.StatusOutdated, "auto_updates"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			it := tailscaleCask(t, appscan.AppBundle{ShortVersion: tc.short, BuildVersion: tc.build})
+			if it.CurrentVersion != tc.wantCur || it.Status != tc.wantStatus || it.Note != tc.wantNote {
+				t.Fatalf("got current=%q status=%s note=%q, want %q %s %q",
+					it.CurrentVersion, it.Status, it.Note, tc.wantCur, tc.wantStatus, tc.wantNote)
+			}
+			if it.LatestVersion != "1.106.4" {
+				t.Fatalf("latest = %q, want 1.106.4", it.LatestVersion)
+			}
+		})
+	}
+}
+
+func TestBrewOutdatedFailureMarksUnconfirmedCasks(t *testing.T) {
+	info := []byte(`{"formulae":[{"name":"tmux","versions":{"stable":"3.6"},
+		"installed":[{"version":"3.6","installed_on_request":true}],"outdated":false}],
+		"casks":[
+		{"token":"tailscale-app","name":["Tailscale"],"version":"1.106.4","installed":"1.98.5","outdated":false,"auto_updates":true},
+		{"token":"iterm2","name":["iTerm2"],"version":"3.6.0","installed":"3.5.0","outdated":true}]}`)
+	p := &BrewProvider{
+		LookPathFunc: func(string) (string, bool) { return "/opt/homebrew/bin/brew", true },
+		RunFunc: func(_ context.Context, _ execx.Options, _ string, args ...string) (execx.Result, error) {
+			if args[0] == "info" {
+				return execx.Result{Stdout: info}, nil
+			}
+			return execx.Result{ExitCode: 1}, errors.New("exit status 1")
+		},
+	}
+	res := p.Check(context.Background(), Options{})
+	byID := make(map[string]model.Item)
+	for _, it := range res.Items {
+		byID[it.ID] = it
+	}
+	if ts := byID["brew-cask:tailscale-app"]; ts.Status != model.StatusError || ts.Error != "update status unknown: brew outdated failed" {
+		t.Fatalf("auto_updates cask must not look up to date when brew outdated failed: %+v", ts)
+	}
+	if it := byID["brew-cask:iterm2"]; it.Status != model.StatusOutdated {
+		t.Fatalf("a cask brew info already reports outdated stays outdated: %+v", it)
+	}
+	if tm := byID["brew-formula:tmux"]; tm.Status != model.StatusUpToDate {
+		t.Fatalf("formula status comes from brew info and stays: %+v", tm)
+	}
+	if len(res.Warnings) == 0 {
+		t.Fatal("expected a warning for the failed brew outdated")
+	}
+}
+
+func TestBrewUpgradeBatchRunsOneCommand(t *testing.T) {
+	var gotArgs []string
+	var gotOpts execx.Options
+	p := &BrewProvider{RunFunc: func(_ context.Context, opts execx.Options, _ string, args ...string) (execx.Result, error) {
+		gotArgs, gotOpts = args, opts
+		return execx.Result{}, nil
+	}}
+	items := []model.Item{
+		{ID: "brew-cask:iterm2", Name: "iTerm2", Source: model.SourceBrewCask, PackageID: "iterm2"},
+		{ID: "brew-cask:zed", Name: "Zed", Source: model.SourceBrewCask, PackageID: "zed"},
+	}
+	action, err := p.UpgradeBatch(context.Background(), items, false)
+	if err != nil || !action.Executed {
+		t.Fatalf("UpgradeBatch: %+v, %v", action, err)
+	}
+	if got := strings.Join(gotArgs, " "); got != "upgrade --cask iterm2 zed" {
+		t.Fatalf("args = %q, want one batched cask upgrade", got)
+	}
+	if !slices.Contains(gotOpts.Env, "HOMEBREW_NO_AUTO_UPDATE=1") {
+		t.Fatalf("env %v lacks HOMEBREW_NO_AUTO_UPDATE=1", gotOpts.Env)
+	}
+	if gotOpts.Stdin != os.Stdin {
+		t.Fatal("upgrades must pass the terminal through so sudo can ask for a password")
 	}
 }

@@ -16,7 +16,6 @@ import (
 	"dew/internal/cache"
 	"dew/internal/config"
 	"dew/internal/execx"
-	"dew/internal/model"
 	"dew/internal/provider"
 )
 
@@ -114,10 +113,8 @@ func collectDoctor(ctx context.Context, configPath string) doctorReport {
 	brewBundleIDs := make(map[string]bool)
 	brewAppPaths := make(map[string]bool)
 	if rep.BrewOK {
-		for _, it := range provider.NewBrewProvider().Check(ctx, provider.Options{Apps: apps}).Items {
-			if it.Source != model.SourceBrewCask {
-				continue
-			}
+		casks, _ := provider.NewBrewProvider().InstalledCasks(ctx, apps)
+		for _, it := range casks {
 			if it.BundleID != "" {
 				brewBundleIDs[strings.ToLower(it.BundleID)] = true
 			}
@@ -145,7 +142,8 @@ func collectDoctor(ctx context.Context, configPath string) doctorReport {
 		isSparkle := app.SUFeedURL != ""
 		isRegistry := !isMAS && !isBrew && !isSparkle && app.BundleID != "" && regBundleIDs[strings.ToLower(app.BundleID)]
 		isUnclaimed := !isMAS && !isBrew && !isSparkle && !isRegistry
-		isThirdParty := app.BundleID != "" && !strings.HasPrefix(strings.ToLower(app.BundleID), "com.apple.")
+		isBuiltin := strings.HasPrefix(strings.ToLower(app.BundleID), "com.apple.")
+		isThirdParty := app.BundleID != "" && !isBuiltin
 		var ambig []string
 		if isUnclaimed && isThirdParty && catalog.Available {
 			if _, cands, ok := catalog.Resolve(app); ok {
@@ -155,27 +153,20 @@ func collectDoctor(ctx context.Context, configPath string) doctorReport {
 			}
 		}
 
-		if isMAS {
+		switch classifyCoverage(isMAS, isBrew, isSparkle, isRegistry, isBuiltin, len(ambig) > 1) {
+		case coverMAS:
 			rep.MASReceiptApps++
-		}
-		if isBrew {
+		case coverBrewCask:
 			rep.BrewCaskApps++
-		}
-		if isSparkle {
+		case coverSparkle:
 			rep.SparkleApps++
-		}
-		if isRegistry {
+		case coverRegistry:
 			rep.RegistryApps++
-		}
-		if !isMAS && !isBrew && !isSparkle && !isRegistry {
-			if strings.HasPrefix(strings.ToLower(app.BundleID), "com.apple.") {
-				rep.AppleBuiltinApps++
-				continue
-			}
-			if len(ambig) > 1 {
-				rep.AmbiguousApps = append(rep.AmbiguousApps, ambiguousApp{App: app, Candidates: ambig})
-				continue
-			}
+		case coverAppleBuiltin:
+			rep.AppleBuiltinApps++
+		case coverAmbiguous:
+			rep.AmbiguousApps = append(rep.AmbiguousApps, ambiguousApp{App: app, Candidates: ambig})
+		default:
 			rep.UnrecognizedApps = append(rep.UnrecognizedApps, app)
 		}
 	}
@@ -193,6 +184,38 @@ func collectDoctor(ctx context.Context, configPath string) doctorReport {
 	}
 	rep.CacheEntries, rep.CacheBytes = inspectCacheDir(cache.DefaultDir())
 	return rep
+}
+
+type coverageClass int
+
+const (
+	coverMAS coverageClass = iota
+	coverBrewCask
+	coverSparkle
+	coverRegistry
+	coverAppleBuiltin
+	coverAmbiguous
+	coverUnrecognized
+)
+
+// classifyCoverage puts each app in exactly one bucket, following the dedup authority
+// order (mas > brew-cask > sparkle > registry), so the doctor counts add up to the total.
+func classifyCoverage(isMAS, isBrew, isSparkle, isRegistry, isAppleBuiltin, isAmbiguous bool) coverageClass {
+	switch {
+	case isMAS:
+		return coverMAS
+	case isBrew:
+		return coverBrewCask
+	case isSparkle:
+		return coverSparkle
+	case isRegistry:
+		return coverRegistry
+	case isAppleBuiltin:
+		return coverAppleBuiltin
+	case isAmbiguous:
+		return coverAmbiguous
+	}
+	return coverUnrecognized
 }
 
 func checkGitHubRateLimit(ctx context.Context, client *cache.Client, token string, rep *doctorReport) {
@@ -283,8 +306,9 @@ func renderDoctorAt(w io.Writer, r doctorReport, c ansi, now time.Time) {
 	}
 
 	fmt.Fprintf(w, "\n%s\n", c.bold("Applications Coverage"))
-	fmt.Fprintf(w, "  %s scanned %d bundles: %d brew-cask, %d sparkle, %d registry, %d app-store, %d apple-builtin, %d unrecognized\n",
-		okMark, r.TotalApps, r.BrewCaskApps, r.SparkleApps, r.RegistryApps, r.MASReceiptApps, r.AppleBuiltinApps, len(r.UnrecognizedApps))
+	fmt.Fprintf(w, "  %s scanned %d bundles: %d brew-cask, %d sparkle, %d registry, %d app-store, %d apple-builtin, "+
+		"%d ambiguous, %d unrecognized\n", okMark, r.TotalApps, r.BrewCaskApps, r.SparkleApps, r.RegistryApps,
+		r.MASReceiptApps, r.AppleBuiltinApps, len(r.AmbiguousApps), len(r.UnrecognizedApps))
 
 	if len(r.PermErrorApps) > 0 {
 		fmt.Fprintf(w, "  %s permission denied reading Info.plist (%d):\n", errMark, len(r.PermErrorApps))

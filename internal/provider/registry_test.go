@@ -195,3 +195,28 @@ func TestBuildCatalogAppItemStaleCaskNote(t *testing.T) {
 		})
 	}
 }
+
+func TestGlobalCLIOwnerDecidesUpgradeMode(t *testing.T) {
+	tests := []struct {
+		path, wantOwner, wantHint string
+		wantNPMAuto               bool
+	}{
+		{"/opt/homebrew/lib/node_modules/opencode-ai/bin/opencode", "npm", "", true},
+		{"/Users/me/.nvm/versions/node/v24.1.0/lib/node_modules/opencode-ai/bin/opencode", "npm", "", true},
+		{"/Users/me/Library/pnpm/global/5/node_modules/.pnpm/opencode-ai@1.2.0/node_modules/opencode-ai/bin/opencode",
+			"pnpm", "pnpm add -g opencode-ai@latest", false},
+		{"/Users/me/.bun/install/global/node_modules/opencode-ai/bin/opencode",
+			"bun", "bun add -g opencode-ai@latest", false},
+		{"/Users/me/.config/yarn/global/node_modules/opencode-ai/bin/opencode",
+			"yarn", "yarn global add opencode-ai@latest", false},
+	}
+	for _, tc := range tests {
+		if got := isNPMManagedBinary(tc.path, "opencode-ai"); got != tc.wantNPMAuto {
+			t.Errorf("isNPMManagedBinary(%s) = %v, want %v", tc.path, got, tc.wantNPMAuto)
+		}
+		owner, hint := globalCLIOwner(tc.path, "opencode-ai")
+		if owner != tc.wantOwner || hint != tc.wantHint {
+			t.Errorf("globalCLIOwner(%s) = %q, %q; want %q, %q", tc.path, owner, hint, tc.wantOwner, tc.wantHint)
+		}
+	}
+}

@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -67,5 +68,27 @@ pinned = ['Dia', "Codex CLI"] # inline comment
 	set := cfg.PinnedSet()
 	if !set["dia"] || !set["codex cli"] {
 		t.Fatalf("unexpected parsed set: %v", set)
+	}
+}
+
+func TestParseTOMLBracketInsideQuotedName(t *testing.T) {
+	raw := "pinned = [\n  \"Foo [beta]\",\n  'bar]',\n  \"baz\",\n]\n"
+	cfg, err := ParseTOML(raw)
+	if err != nil {
+		t.Fatalf("ParseTOML: %v", err)
+	}
+	if got := strings.Join(cfg.Pinned, "|"); got != "bar]|baz|Foo [beta]" { // pins are kept sorted
+		t.Fatalf("pinned = %q, want all three names", got)
+	}
+
+	cfg, err = ParseTOML(`pinned = ["a]", "b"]`)
+	if err != nil || strings.Join(cfg.Pinned, "|") != "a]|b" {
+		t.Fatalf("single-line array: %v, %v", cfg.Pinned, err)
+	}
+
+	// FormatTOML output must round-trip.
+	back, err := ParseTOML(FormatTOML(Config{Pinned: []string{"x]y", "z"}}))
+	if err != nil || strings.Join(back.Pinned, "|") != "x]y|z" {
+		t.Fatalf("round trip: %v, %v", back.Pinned, err)
 	}
 }

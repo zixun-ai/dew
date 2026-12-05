@@ -121,3 +121,24 @@ func TestScanLocalFixtureApp(t *testing.T) {
 		t.Fatalf("unexpected scanned app: %+v", apps[0])
 	}
 }
+
+// A malformed bplist whose object count makes numObjects*offsetIntSize wrap around
+// uint64 used to pass the offset-table bounds check and then panic reading past the
+// end of the data, crashing the whole scan.
+func TestParseBinaryPlistRejectsOverflowingCounts(t *testing.T) {
+	data := make([]byte, 48)
+	copy(data, "bplist00")
+	trailer := data[16:]
+	trailer[6], trailer[7] = 8, 1                      // offsetIntSize, objectRefSize
+	binary.BigEndian.PutUint64(trailer[8:16], 1<<61+1) // numObjects: *8 wraps to 8
+	binary.BigEndian.PutUint64(trailer[16:24], 1<<60)  // topObject
+	binary.BigEndian.PutUint64(trailer[24:32], 8)      // offsetTable
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("malformed bplist panicked: %v", r)
+		}
+	}()
+	if _, err := parsePlistDict(data); err == nil {
+		t.Fatal("expected an error for an overflowing bplist")
+	}
+}

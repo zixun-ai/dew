@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"dew/internal/appscan"
 	"dew/internal/execx"
 	"dew/internal/model"
 	"dew/internal/provider"
@@ -78,9 +79,11 @@ func TestSelectUpgradeItemsAndDryRunSafety(t *testing.T) {
 		},
 	}
 
-	sel, skipped, missing := selectUpgradeItems(items, []string{"codexbar", "Mole", "calibre", "nonexistent"}, false)
-	if len(sel) != 2 || len(skipped) != 1 || len(missing) != 1 {
-		t.Fatalf("sel=%d skipped=%d missing=%d", len(sel), len(skipped), len(missing))
+	// Naming a manual item still selects it, without --include-manual.
+	pick := selectUpgradeItems(items, []string{"codexbar", "Mole", "calibre", "nonexistent"}, false, false)
+	sel := pick.selected
+	if len(sel) != 2 || len(pick.skippedPinned) != 1 || len(pick.missing) != 1 {
+		t.Fatalf("sel=%d skipped=%d missing=%d", len(sel), len(pick.skippedPinned), len(pick.missing))
 	}
 
 	brewStub := &stubProvider{src: model.SourceBrewCask}
@@ -386,5 +389,151 @@ func TestExecuteUpgradePlanStopsAfterInterrupt(t *testing.T) {
 	}
 	if !strings.Contains(errBuf.String(), "2 of 3 action(s) not started") {
 		t.Fatalf("stderr = %q, want the remaining actions reported", errBuf.String())
+	}
+}
+
+func upgradeFixture() []model.Item {
+	mk := func(id, name string, src model.Source, status model.Status, mode model.UpgradeMode) model.Item {
+		return model.Item{ID: id, Name: name, Source: src, PackageID: name, Status: status, UpgradeMode: mode,
+			CurrentVersion: "1.0", LatestVersion: "2.0"}
+	}
+	return []model.Item{
+		mk("brew-cask:iterm2", "iterm2", model.SourceBrewCask, model.StatusOutdated, model.UpgradeAuto),
+		mk("brew-formula:tmux", "tmux", model.SourceBrewFormula, model.StatusOutdated, model.UpgradeAuto),
+		mk("brew-cask:zed", "zed", model.SourceBrewCask, model.StatusOutdated, model.UpgradeAuto),
+		mk("sparkle:mole", "Mole", model.SourceSparkle, model.StatusOutdated, model.UpgradeManual),
+		mk("brew-formula:go", "go", model.SourceBrewFormula, model.StatusOutdated, model.UpgradeAuto),
+		mk("brew-cask:calibre", "calibre", model.SourceBrewCask, model.StatusPinned, model.UpgradeAuto),
+		mk("registry:qgis", "QGIS", model.SourceRegistry, model.StatusOutdated, model.UpgradeManual),
+		mk("brew-formula:git", "git", model.SourceBrewFormula, model.StatusUpToDate, model.UpgradeAuto),
+	}
+}
+
+func itemNames(items []model.Item) string {
+	var names []string
+	for _, it := range items {
+		names = append(names, it.Name)
+	}
+	return strings.Join(names, ",")
+}
+
+func TestSelectAllSkipsManualAndReportsPinned(t *testing.T) {
+	pick := selectUpgradeItems(upgradeFixture(), nil, true, false)
+	if got := itemNames(pick.selected); got != "iterm2,tmux,zed,go" {
+		t.Fatalf("--all selected %s, want only the auto items", got)
+	}
+	if got := itemNames(pick.skippedManual); got != "Mole,QGIS" {
+		t.Fatalf("--all skipped manual %s, want Mole,QGIS", got)
+	}
+	if got := itemNames(pick.skippedPinned); got != "calibre" {
+		t.Fatalf("--all skipped pinned %s, want calibre", got)
+	}
+
+	pick = selectUpgradeItems(upgradeFixture(), nil, true, true)
+	if got := itemNames(pick.selected); got != "iterm2,tmux,zed,Mole,go,QGIS" || len(pick.skippedManual) != 0 {
+		t.Fatalf("--all --include-manual selected %s (skipped %d)", got, len(pick.skippedManual))
+	}
+}
+
+func TestUpgradePlanBatchesBrewPackages(t *testing.T) {
+	pick := selectUpgradeItems(upgradeFixture(), nil, true, true)
+	var cmds []string
+	for _, st := range planUpgradeSteps(pick.selected) {
+		cmds = append(cmds, st.command())
+	}
+	// Brew packages of one kind share a step; every other item keeps its own.
+	if got := strings.Join(cmds, "|"); got != "brew upgrade --cask iterm2 zed|brew upgrade tmux go|update inside app|manual" {
+		t.Fatalf("steps = %q, want two brew batches then one step per manual item", got)
+	}
+
+	var batches []string
+	eng := &provider.Engine{Providers: []provider.Provider{
+		&batchStub{stubProvider: stubProvider{src: model.SourceBrewCask}, batches: &batches},
+		&batchStub{stubProvider: stubProvider{src: model.SourceBrewFormula}, batches: &batches},
+	}}
+	brewOnly := selectUpgradeItems(upgradeFixture(), nil, true, false).selected
+
+	var out, errBuf bytes.Buffer
+	if rc := executeUpgradePlan(context.Background(), eng, brewOnly, true, false, nil, &out, &errBuf); rc != 0 {
+		t.Fatalf("dry-run rc = %d", rc)
+	}
+	for _, c := range []string{"brew upgrade --cask iterm2 zed", "brew upgrade tmux go"} {
+		if !strings.Contains(out.String(), c) {
+			t.Fatalf("dry-run plan does not show the real command %q:\n%s", c, out.String())
+		}
+	}
+	if len(batches) != 0 {
+		t.Fatal("dry-run must not execute upgrades")
+	}
+
+	out.Reset()
+	if rc := executeUpgradePlan(context.Background(), eng, brewOnly, false, true, nil, &out, &errBuf); rc != 0 {
+		t.Fatalf("rc = %d, stderr: %s", rc, errBuf.String())
+	}
+	if got := strings.Join(batches, "|"); got != "iterm2,zed|tmux,go" {
+		t.Fatalf("batches = %q, want one cask batch and one formula batch", got)
+	}
+}
+
+// batchStub records each batch it is asked to upgrade.
+type batchStub struct {
+	stubProvider
+	batches *[]string
+}
+
+func (b *batchStub) UpgradeBatch(ctx context.Context, items []model.Item, dryRun bool) (model.UpgradeAction, error) {
+	if !dryRun {
+		*b.batches = append(*b.batches, itemNames(items))
+	}
+	return model.UpgradeAction{Executed: !dryRun, Message: "ok"}, nil
+}
+
+func TestDoctorCoverageCountsEachAppOnce(t *testing.T) {
+	tests := []struct {
+		name                                  string
+		mas, brew, sparkle, registry, builtin bool
+		ambiguous                             bool
+		want                                  coverageClass
+	}{
+		{"App Store app also in a cask", true, true, false, false, false, false, coverMAS},
+		{"cask app that also has a Sparkle feed", false, true, true, false, false, false, coverBrewCask},
+		{"Sparkle app also matched by a registry rule", false, false, true, true, false, false, coverSparkle},
+		{"registry only", false, false, false, true, false, false, coverRegistry},
+		{"Apple app", false, false, false, false, true, false, coverAppleBuiltin},
+		{"bundle ID shared by several casks", false, false, false, false, false, true, coverAmbiguous},
+		{"nothing knows it", false, false, false, false, false, false, coverUnrecognized},
+	}
+	for _, tc := range tests {
+		if got := classifyCoverage(tc.mas, tc.brew, tc.sparkle, tc.registry, tc.builtin, tc.ambiguous); got != tc.want {
+			t.Errorf("%s: class %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	var buf bytes.Buffer
+	renderDoctorAt(&buf, doctorReport{
+		TotalApps: 10, MASReceiptApps: 1, BrewCaskApps: 2, SparkleApps: 2, RegistryApps: 1, AppleBuiltinApps: 2,
+		AmbiguousApps:    []ambiguousApp{{App: appscan.AppBundle{Name: "Twin"}, Candidates: []string{"a", "b"}}},
+		UnrecognizedApps: []appscan.AppBundle{{Name: "Odd"}},
+	}, ansi{enabled: false}, time.Now())
+	want := "scanned 10 bundles: 2 brew-cask, 2 sparkle, 1 registry, 1 app-store, 2 apple-builtin, 1 ambiguous, 1 unrecognized"
+	if !strings.Contains(buf.String(), want) {
+		t.Fatalf("coverage line missing %q:\n%s", want, buf.String())
+	}
+}
+
+func TestSummaryLinePluralizesErrors(t *testing.T) {
+	c := ansi{enabled: false}
+	if got := formatSummaryLine(model.Summary{Scanned: 3, Errors: 1}, c); !strings.HasSuffix(got, ", 1 error") {
+		t.Errorf("one error: %q", got)
+	}
+	if got := formatSummaryLine(model.Summary{Scanned: 3, Errors: 2}, c); !strings.HasSuffix(got, ", 2 errors") {
+		t.Errorf("two errors: %q", got)
+	}
+}
+
+func TestReorderFlagsStopsAtDoubleDash(t *testing.T) {
+	got := strings.Join(reorderFlags([]string{"tmux", "--dry-run", "--", "-weird-name", "--yes"}), " ")
+	if want := "--dry-run -- tmux -weird-name --yes"; got != want {
+		t.Fatalf("reorderFlags = %q, want %q", got, want)
 	}
 }

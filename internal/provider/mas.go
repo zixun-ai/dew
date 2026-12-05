@@ -118,6 +118,7 @@ func (p *MASProvider) Upgrade(ctx context.Context, item model.Item, dryRun bool)
 
 	_, err := resolveRunner(p.RunFunc)(ctx, execx.Options{
 		Timeout: 15 * time.Minute,
+		Stdin:   os.Stdin,
 		Stdout:  os.Stdout,
 		Stderr:  os.Stderr,
 	}, "mas", "upgrade", pkg)
@@ -164,20 +165,12 @@ func (p *MASProvider) loadOutdated(listKey string, noCache bool) ([]byte, bool) 
 
 // saveOutdated writes the entry atomically; a failed write only costs the next run a refetch.
 func (p *MASProvider) saveOutdated(listKey string, stdout []byte) {
-	if p.CacheDir == "" || os.MkdirAll(p.CacheDir, 0o755) != nil {
+	if p.CacheDir == "" {
 		return
 	}
 	data, err := json.Marshal(masOutdatedEntry{ListSHA256: listKey, FetchedAt: time.Now(), Stdout: stdout})
-	if err != nil {
-		return
-	}
-	tmp, err := os.CreateTemp(p.CacheDir, ".tmp-mas-*")
-	if err != nil {
-		return
-	}
-	_, werr := tmp.Write(data)
-	if cerr := tmp.Close(); werr != nil || cerr != nil || os.Rename(tmp.Name(), p.outdatedCachePath()) != nil {
-		_ = os.Remove(tmp.Name())
+	if err == nil {
+		_ = writeFileAtomic(p.outdatedCachePath(), data)
 	}
 }
 

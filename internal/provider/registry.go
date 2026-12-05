@@ -57,12 +57,14 @@ type RegistryRule struct {
 }
 
 type RegistryProvider struct {
-	Client          *cache.Client
-	Rules           []RegistryRule
-	Timeout         time.Duration
-	NPMBaseURL      string
-	GitHubAPIURL    string
-	BrewCacheDir    string
+	Client       *cache.Client
+	Rules        []RegistryRule
+	Timeout      time.Duration
+	NPMBaseURL   string
+	GitHubAPIURL string
+	BrewCacheDir string
+	// VersionCacheDir holds cli-versions.json, the cached `--version` probe output; "" disables it.
+	VersionCacheDir string
 	LoadCatalogFunc func() CaskCatalog
 	LookPathFunc    func(string) (string, bool)
 	RunFunc         func(ctx context.Context, opts execx.Options, name string, args ...string) (execx.Result, error)
@@ -74,13 +76,14 @@ func NewRegistryProvider(c *cache.Client) *RegistryProvider {
 	}
 	rules, _ := LoadEmbeddedRules()
 	return &RegistryProvider{
-		Client:       c,
-		Rules:        rules,
-		Timeout:      feedTimeout,
-		NPMBaseURL:   "https://registry.npmjs.org",
-		GitHubAPIURL: "https://api.github.com",
-		LookPathFunc: execx.LookPath,
-		RunFunc:      execx.Run,
+		Client:          c,
+		Rules:           rules,
+		Timeout:         feedTimeout,
+		NPMBaseURL:      "https://registry.npmjs.org",
+		GitHubAPIURL:    "https://api.github.com",
+		VersionCacheDir: filepath.Dir(cache.DefaultDir()),
+		LookPathFunc:    execx.LookPath,
+		RunFunc:         execx.Run,
 	}
 }
 
@@ -197,10 +200,11 @@ func (p *RegistryProvider) Check(ctx context.Context, opts Options) (res Result)
 			mu.Unlock()
 		}()
 	}
+	probes := loadCLIProbeCache(p.VersionCacheDir, opts.NoCache)
 	for _, d := range foundCLIs {
 		det := d
 		runTask(func() (model.Item, string) {
-			return p.checkOneCLI(ctx, det.rule, det.binPath, opts, ghAuth)
+			return p.checkOneCLI(ctx, det.rule, det.binPath, opts, ghAuth, probes)
 		})
 	}
 	for _, d := range foundApps {
@@ -210,6 +214,9 @@ func (p *RegistryProvider) Check(ctx context.Context, opts Options) (res Result)
 		})
 	}
 	wg.Wait()
+	if ctx.Err() == nil {
+		probes.save()
+	}
 
 	res.Items = items
 	res.Warnings = dedupStrings(warnings)
@@ -311,6 +318,7 @@ func (p *RegistryProvider) checkOneCLI(
 	binPath string,
 	opts Options,
 	ghAuth githubAuth,
+	probes *cliProbeCache,
 ) (model.Item, string) {
 	resolvedBin := binPath
 	if realPath, err := filepath.EvalSymlinks(binPath); err == nil {
@@ -325,13 +333,19 @@ func (p *RegistryProvider) checkOneCLI(
 		UpgradeHint: rule.UpgradeHint,
 		UpgradeMode: model.UpgradeManual,
 	}
-	// Only auto-upgrade npm CLIs whose resolved binary lives inside global node_modules for that package.
-	if rule.Upstream == "npm" && isNPMManagedBinary(resolvedBin, rule.Package) {
-		item.UpgradeMode = model.UpgradeAuto
-		item.Note = "npm global"
+	// Only auto-upgrade npm CLIs whose resolved binary lives inside npm's global node_modules
+	// for that package; pnpm, bun and yarn globals stay manual with their own upgrade command.
+	if rule.Upstream == "npm" {
+		switch owner, hint := globalCLIOwner(resolvedBin, rule.Package); owner {
+		case "npm":
+			item.UpgradeMode, item.Note = model.UpgradeAuto, "npm global"
+		case "pnpm", "bun", "yarn":
+			item.Note, item.UpgradeHint = owner+" global", hint
+		}
 	}
 
 	// Run local --version probe and upstream HTTP fetch concurrently to hide slow Node CLI startup.
+	output, cached := probes.lookup(resolvedBin)
 	var (
 		vRes                        execx.Result
 		vErr, err                   error
@@ -341,7 +355,9 @@ func (p *RegistryProvider) checkOneCLI(
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		vRes, vErr = resolveRunner(p.RunFunc)(ctx, execx.Options{Timeout: 4 * time.Second}, binPath, rule.VersionArgs...)
+		if !cached {
+			vRes, vErr = resolveRunner(p.RunFunc)(ctx, execx.Options{Timeout: cliProbeTimeout}, binPath, rule.VersionArgs...)
+		}
 	}()
 	go func() {
 		defer wg.Done()
@@ -360,7 +376,13 @@ func (p *RegistryProvider) checkOneCLI(
 	}()
 	wg.Wait()
 
-	curVer := extractVersion(strings.TrimSpace(string(vRes.Stdout)+"\n"+string(vRes.Stderr)), rule.VersionRegex)
+	if !cached {
+		output = strings.TrimSpace(string(vRes.Stdout) + "\n" + string(vRes.Stderr))
+	}
+	curVer := extractVersion(output, rule.VersionRegex)
+	if !cached && vErr == nil && curVer != "" {
+		probes.store(resolvedBin, output)
+	}
 	if curVer == "" {
 		item.Status = model.StatusError
 		item.Error = "could not parse version from CLI output"
@@ -372,6 +394,10 @@ func (p *RegistryProvider) checkOneCLI(
 	item.CurrentVersion = curVer
 	return finalizeRegistryItem(item, curVer, latestVer, releaseURL, err), warn
 }
+
+// cliProbeTimeout bounds one `--version` probe. Cold starts of Node-based CLIs (or a
+// first launch after an update) can take several seconds; warm ones answer in well under one.
+const cliProbeTimeout = 10 * time.Second
 
 func finalizeRegistryItem(item model.Item, curVer, latestVer, releaseURL string, err error) model.Item {
 	if err != nil {
@@ -522,6 +548,7 @@ func (p *RegistryProvider) Upgrade(ctx context.Context, item model.Item, dryRun 
 		}
 		runOpts := execx.Options{
 			Timeout: 5 * time.Minute,
+			Stdin:   os.Stdin,
 			Stdout:  os.Stdout,
 			Stderr:  os.Stderr,
 		}
@@ -558,7 +585,27 @@ func ResolveGitHubToken(ctx context.Context) (string, string) {
 }
 
 func isNPMManagedBinary(resolvedPath, pkg string) bool {
-	return pkg != "" && resolvedPath != "" && strings.Contains(filepath.ToSlash(resolvedPath), "/node_modules/"+pkg+"/")
+	owner, _ := globalCLIOwner(resolvedPath, pkg)
+	return owner == "npm"
+}
+
+// globalCLIOwner names the package manager whose global node_modules holds pkg, with the
+// command that upgrades it there. pnpm, bun and yarn use node_modules paths too, but
+// `npm install -g` would install a second copy instead of upgrading theirs.
+func globalCLIOwner(resolvedPath, pkg string) (owner, upgradeHint string) {
+	p := filepath.ToSlash(resolvedPath)
+	if pkg == "" || !strings.Contains(p, "/node_modules/"+pkg+"/") {
+		return "", ""
+	}
+	switch lower := strings.ToLower(p); {
+	case strings.Contains(lower, "/.pnpm/") || strings.Contains(lower, "/pnpm/"):
+		return "pnpm", "pnpm add -g " + pkg + "@latest"
+	case strings.Contains(lower, "/.bun/"):
+		return "bun", "bun add -g " + pkg + "@latest"
+	case strings.Contains(lower, "/yarn/") || strings.Contains(lower, "/.yarn/"):
+		return "yarn", "yarn global add " + pkg + "@latest"
+	}
+	return "npm", ""
 }
 
 func extractVersion(output, pattern string) string {

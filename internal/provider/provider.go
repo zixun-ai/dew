@@ -37,6 +37,12 @@ type Provider interface {
 	Upgrade(ctx context.Context, item model.Item, dryRun bool) (model.UpgradeAction, error)
 }
 
+// BatchUpgrader is implemented by providers that upgrade several items of one source
+// with a single command (e.g. one `brew upgrade --cask a b c`).
+type BatchUpgrader interface {
+	UpgradeBatch(ctx context.Context, items []model.Item, dryRun bool) (model.UpgradeAction, error)
+}
+
 type Engine struct {
 	Providers  []Provider
 	AppDirs    []string

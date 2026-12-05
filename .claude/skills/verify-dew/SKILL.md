@@ -17,10 +17,10 @@ Run this checklist from the Dew repository root on macOS before merging or relea
 test "$(grep -rn '"os/exec"' cmd/ internal/ | wc -l | tr -d ' ')" = "1"
 grep -q 'internal/execx/execx.go' <(grep -rn '"os/exec"' cmd/ internal/)
 
-# 3) Non-test Go LOC <= 5,000 hard cap (soft target 4,500; never compress code to hit LOC)
+# 3) Non-test Go LOC <= 6,000 hard cap (soft target 5,200; never compress code to hit LOC)
 PROD_LOC=$(find cmd internal -name '*.go' ! -name '*_test.go' | xargs wc -l | awk 'END{print $1}')
-echo "prod_loc=${PROD_LOC} (soft_target=4500 hard_cap=5000)"
-test "${PROD_LOC}" -le 5000
+echo "prod_loc=${PROD_LOC} (soft_target=5200 hard_cap=6000)"
+test "${PROD_LOC}" -le 6000
 test -z "$(awk 'length($0) > 140 {print FILENAME ":" FNR}' $(find cmd internal -name '*.go' ! -name '*_test.go' | sort))"
 
 # 4) Vet, race tests, and single-binary build

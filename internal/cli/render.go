@@ -225,7 +225,10 @@ func formatSummaryLine(s model.Summary, c ansi) string {
 	if s.Pinned > 0 {
 		msg += fmt.Sprintf(", %d pinned", s.Pinned)
 	}
-	if s.Errors > 0 {
+	switch {
+	case s.Errors == 1:
+		msg += ", 1 error"
+	case s.Errors > 1:
 		msg += fmt.Sprintf(", %d errors", s.Errors)
 	}
 	return c.bold(msg)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/bits"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -119,8 +120,9 @@ func parseBinaryPlistDict(data []byte) (map[string]any, error) {
 	if r.numObjects == 0 || r.topObject >= r.numObjects {
 		return nil, errors.New("invalid bplist object bounds")
 	}
-	tableEnd := r.offsetTable + r.numObjects*uint64(r.offsetIntSize)
-	if tableEnd < r.offsetTable || tableEnd > uint64(len(data)-32) {
+	tableBytes, ok := mulSize(r.numObjects, uint64(r.offsetIntSize))
+	tableEnd := r.offsetTable + tableBytes
+	if !ok || tableEnd < r.offsetTable || tableEnd > uint64(len(data)-32) {
 		return nil, errors.New("bplist offset table out of range")
 	}
 
@@ -141,10 +143,10 @@ func parseBinaryPlistDict(data []byte) (map[string]any, error) {
 		return nil, err
 	}
 
-	keysBytes := count * uint64(r.objectRefSize)
+	keysBytes, ok := mulSize(count, uint64(r.objectRefSize))
 	valsStart := pos + keysBytes
 	valsEnd := valsStart + keysBytes
-	if valsEnd < pos || valsEnd > uint64(len(data)) {
+	if !ok || valsStart < pos || valsEnd < valsStart || valsEnd > uint64(len(data)) {
 		return nil, errors.New("bplist dict refs out of range")
 	}
 
@@ -214,7 +216,7 @@ func (r *bplistReader) decodeScalar(ref uint64) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if pos+count > uint64(len(r.data)) {
+		if pos+count < pos || pos+count > uint64(len(r.data)) {
 			return nil, errors.New("bplist ascii string out of range")
 		}
 		return string(r.data[pos : pos+count]), nil
@@ -223,7 +225,7 @@ func (r *bplistReader) decodeScalar(ref uint64) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if pos+count*2 > uint64(len(r.data)) {
+		if n, ok := mulSize(count, 2); !ok || pos+n < pos || pos+n > uint64(len(r.data)) {
 			return nil, errors.New("bplist utf16 string out of range")
 		}
 		u16 := make([]uint16, count)
@@ -260,6 +262,13 @@ func (r *bplistReader) readUint(pos uint64, size int) uint64 {
 		v = (v << 8) | uint64(r.data[pos+uint64(i)])
 	}
 	return v
+}
+
+// mulSize multiplies two sizes read from the file, reporting false on uint64 overflow so
+// a malformed count cannot wrap around a bounds check.
+func mulSize(a, b uint64) (uint64, bool) {
+	hi, lo := bits.Mul64(a, b)
+	return lo, hi == 0
 }
 
 func validIntSize(n int) bool { return n == 1 || n == 2 || n == 4 || n == 8 }
