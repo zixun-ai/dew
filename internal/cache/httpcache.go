@@ -20,7 +20,7 @@ import (
 
 const (
 	maxResponseBytes = 10 << 20
-	defaultCacheTTL  = 5 * time.Minute
+	DefaultTTL       = time.Hour // also used for the mas outdated cache
 	maxAttempts      = 2
 	userAgent        = "dew/0.1 (macOS; local-first update checker)"
 )
@@ -68,7 +68,7 @@ func New(dir string, timeout time.Duration) *Client {
 	return &Client{
 		HTTP: &http.Client{Timeout: timeout, Transport: newHTTPTransport()},
 		Dir:  cmp.Or(dir, DefaultDir()),
-		TTL:  defaultCacheTTL,
+		TTL:  DefaultTTL,
 	}
 }
 

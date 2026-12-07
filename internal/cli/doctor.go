@@ -125,9 +125,13 @@ func collectDoctor(ctx context.Context, configPath string) doctorReport {
 	}
 
 	regBundleIDs := provider.RegistryBundleIDs()
-	catalog := provider.LoadLocalCaskCatalog("")
+	ids := make([]string, 0, len(apps))
+	for _, app := range apps {
+		ids = append(ids, app.BundleID)
+	}
+	catalog := provider.LoadLocalCaskCatalog("", ids)
 	rep.CatalogAvailable, rep.CatalogErr = catalog.Available, catalog.UnavailableReason
-	rep.CatalogGeneratedAt, rep.CatalogCount = catalog.GeneratedAt, len(catalog.Entries)
+	rep.CatalogGeneratedAt, rep.CatalogCount = catalog.GeneratedAt, catalog.Count
 
 	for _, app := range apps {
 		if app.PermissionErr != "" {

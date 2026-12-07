@@ -60,7 +60,7 @@ Flags:
   --json                Emit structured JSON report (schema_version: 1, includes dependencies)
   --deps                Expand outdated dependency Homebrew formulae in table output
   --include-prerelease  Include beta/rc/preview versions
-  --no-cache            Bypass local caches (~/Library/Caches/dew: HTTP feeds, mas outdated)
+  --no-cache            Bypass local caches (~/Library/Caches/dew: HTTP feeds, mas outdated; fresh for 1 hour)
 
 Examples:
   dew check

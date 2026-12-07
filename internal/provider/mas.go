@@ -26,8 +26,8 @@ var (
 	masListRe = regexp.MustCompile(`^\s*(\d+)\s+(.+?)\s+\(([^()]+?)\)\s*$`)
 )
 
-// masOutdatedTTL matches the HTTP cache freshness window.
-const masOutdatedTTL = 5 * time.Minute
+// masOutdatedTTL matches the HTTP cache freshness window; a changed `mas list` drops the entry sooner.
+const masOutdatedTTL = cache.DefaultTTL
 
 type MASProvider struct {
 	Timeout time.Duration

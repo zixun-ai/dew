@@ -36,6 +36,7 @@ type CaskCatalog struct {
 	UnavailableReason string
 	PayloadPath       string
 	GeneratedAt       time.Time
+	Count             int // casks in the payload, parsed or not
 	Entries           map[string]CatalogCask
 	ByBundleID        map[string][]string
 }
@@ -51,8 +52,8 @@ func DefaultBrewCacheDir() string {
 }
 
 // LoadLocalCaskCatalog reads Homebrew's local packages.*.jws.json.payload directly via its .index.
-// Zero subprocesses, zero network requests.
-func LoadLocalCaskCatalog(brewCacheDir string) CaskCatalog {
+// Zero subprocesses, zero network requests. See LoadCaskCatalogFromFiles for bundleIDs.
+func LoadLocalCaskCatalog(brewCacheDir string, bundleIDs []string) CaskCatalog {
 	if brewCacheDir == "" {
 		brewCacheDir = DefaultBrewCacheDir()
 	}
@@ -77,10 +78,12 @@ func LoadLocalCaskCatalog(brewCacheDir string) CaskCatalog {
 		}
 		return strings.Compare(a, b)
 	})
-	return LoadCaskCatalogFromFiles(matches[0], matches[0]+".index")
+	return LoadCaskCatalogFromFiles(matches[0], matches[0]+".index", bundleIDs)
 }
 
-func LoadCaskCatalogFromFiles(payloadPath, indexPath string) CaskCatalog {
+// LoadCaskCatalogFromFiles parses every cask when bundleIDs is nil. Otherwise it parses only the
+// casks whose text mentions one of bundleIDs, and Resolve is only valid for apps with those IDs.
+func LoadCaskCatalogFromFiles(payloadPath, indexPath string, bundleIDs []string) CaskCatalog {
 	cat := CaskCatalog{PayloadPath: payloadPath}
 	fail := func(msg string) CaskCatalog { cat.UnavailableReason = msg; return cat }
 
@@ -91,6 +94,7 @@ func LoadCaskCatalogFromFiles(payloadPath, indexPath string) CaskCatalog {
 	var idx struct {
 		Version  int                 `json:"version"`
 		TopLevel map[string][2]int64 `json:"top_level"`
+		Casks    map[string][2]int64 `json:"casks"`
 	}
 	if json.Unmarshal(idxBytes, &idx) != nil || idx.Version != 1 {
 		return fail("unrecognized Homebrew payload index format")
@@ -137,8 +141,27 @@ func LoadCaskCatalogFromFiles(payloadPath, indexPath string) CaskCatalog {
 		return fail(fmt.Sprintf("read Homebrew casks slice: %v", err))
 	}
 	var rawCasks map[string]rawPayloadCask
-	if err := json.Unmarshal(casksBuf, &rawCasks); err != nil {
-		return fail(fmt.Sprintf("parse Homebrew casks payload: %v", err))
+	if want := wantedIDs(bundleIDs); want != nil && len(idx.Casks) > 0 {
+		rawCasks = map[string]rawPayloadCask{}
+		for tok, sp := range idx.Casks {
+			off := sp[0] - caskSpan[0]
+			if off < 0 || sp[1] <= 0 || off > int64(len(casksBuf))-sp[1] {
+				return fail("Homebrew payload index has a cask outside the casks slice")
+			}
+			if b := casksBuf[off : off+sp[1]]; !strings.Contains(tok, "@") && mentionsAny(b, want) {
+				var rc rawPayloadCask
+				if err := json.Unmarshal(b, &rc); err != nil {
+					return fail(fmt.Sprintf("parse Homebrew cask %s: %v", tok, err))
+				}
+				rawCasks[tok] = rc
+			}
+		}
+		cat.Count = countReleaseCasks(idx.Casks)
+	} else {
+		if err := json.Unmarshal(casksBuf, &rawCasks); err != nil {
+			return fail(fmt.Sprintf("parse Homebrew casks payload: %v", err))
+		}
+		cat.Count = countReleaseCasks(rawCasks)
 	}
 
 	cat.Entries, cat.ByBundleID = make(map[string]CatalogCask, len(rawCasks)), make(map[string][]string)
@@ -162,6 +185,72 @@ func LoadCaskCatalogFromFiles(payloadPath, indexPath string) CaskCatalog {
 	}
 	cat.Available = true
 	return cat
+}
+
+func countReleaseCasks[V any](m map[string]V) (n int) {
+	for tok := range m {
+		if !strings.Contains(tok, "@") {
+			n++
+		}
+	}
+	return n
+}
+
+func isIDByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'
+}
+
+// wantedIDs lowercases ids into a set, or returns nil (parse everything) when one of them
+// has a byte mentionsAny cannot see.
+func wantedIDs(ids []string) map[string]bool {
+	if ids == nil {
+		return nil
+	}
+	want := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		for i := range len(id) {
+			if !isIDByte(id[i]) {
+				return nil
+			}
+		}
+		if id != "" {
+			want[strings.ToLower(id)] = true
+		}
+	}
+	return want
+}
+
+// mentionsAny reports whether b holds a run of bundle-ID bytes that, lowercased, is one of want
+// or starts with one followed by a dot. Every ID parseCatalogCask extracts is such a run:
+// pkgutil/quit/launchctl values whole, zap trash names before ".plist", ".savedState" or "*".
+func mentionsAny(b []byte, want map[string]bool) bool {
+	minLen, maxLen := int(^uint(0)>>1), 0
+	for id := range want {
+		minLen, maxLen = min(minLen, len(id)), max(maxLen, len(id))
+	}
+	run := make([]byte, 0, 128)
+	for i := 0; i <= len(b); i++ {
+		if i < len(b) && isIDByte(b[i]) {
+			c := b[i]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			run = append(run, c)
+			continue
+		}
+		if len(run) >= minLen {
+			for j := minLen; j < min(len(run), maxLen+1); j++ {
+				if run[j] == '.' && want[string(run[:j])] {
+					return true
+				}
+			}
+			if len(run) <= maxLen && want[string(run)] {
+				return true
+			}
+		}
+		run = run[:0]
+	}
+	return false
 }
 
 type rawPayloadCask struct {

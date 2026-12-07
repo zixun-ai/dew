@@ -9,5 +9,59 @@
       109,
       3514
     ]
+  },
+  "casks": {
+    "google-chrome": [
+      126,
+      236
+    ],
+    "google-chrome@beta": [
+      384,
+      160
+    ],
+    "wondershare-uniconverter": [
+      572,
+      299
+    ],
+    "microsoft-office": [
+      891,
+      390
+    ],
+    "microsoft-office-businesspro": [
+      1313,
+      458
+    ],
+    "microsoft-word": [
+      1789,
+      266
+    ],
+    "microsoft-teams": [
+      2074,
+      225
+    ],
+    "chatgpt": [
+      2310,
+      217
+    ],
+    "codex-app": [
+      2540,
+      220
+    ],
+    "gemini": [
+      2770,
+      234
+    ],
+    "google-gemini": [
+      3021,
+      235
+    ],
+    "dup-one": [
+      3267,
+      172
+    ],
+    "dup-two": [
+      3450,
+      172
+    ]
   }
 }

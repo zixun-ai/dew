@@ -169,7 +169,7 @@ func (p *RegistryProvider) Check(ctx context.Context, opts Options) (res Result)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if cat := p.loadCatalog(); cat.Available {
+			if cat := p.loadCatalog(catalogApps); cat.Available {
 				var matched []model.Item
 				for _, app := range catalogApps {
 					if cc, _, ok := cat.Resolve(app); ok {
@@ -223,11 +223,15 @@ func (p *RegistryProvider) Check(ctx context.Context, opts Options) (res Result)
 	return res
 }
 
-func (p *RegistryProvider) loadCatalog() CaskCatalog {
+func (p *RegistryProvider) loadCatalog(apps []appscan.AppBundle) CaskCatalog {
 	if p.LoadCatalogFunc != nil {
 		return p.LoadCatalogFunc()
 	}
-	return LoadLocalCaskCatalog(p.BrewCacheDir)
+	ids := make([]string, 0, len(apps))
+	for _, app := range apps {
+		ids = append(ids, app.BundleID)
+	}
+	return LoadLocalCaskCatalog(p.BrewCacheDir, ids)
 }
 
 func buildCatalogAppItem(app appscan.AppBundle, cc CatalogCask, includePre bool) (model.Item, bool) {

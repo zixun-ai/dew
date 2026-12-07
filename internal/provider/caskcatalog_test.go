@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 func loadFixtureCatalog(t *testing.T) CaskCatalog {
 	t.Helper()
 	p := filepath.Join("..", "testdata", "cask_payload.jws.json.payload")
-	cat := LoadCaskCatalogFromFiles(p, p+".index")
+	cat := LoadCaskCatalogFromFiles(p, p+".index", nil)
 	if !cat.Available {
 		t.Fatalf("expected fixture catalog to load: %s", cat.UnavailableReason)
 	}
@@ -95,7 +96,7 @@ func TestCaskCatalogDisambiguationRules(t *testing.T) {
 }
 
 func TestLoadCaskCatalogMissingOrMalformed(t *testing.T) {
-	missing := LoadLocalCaskCatalog(t.TempDir())
+	missing := LoadLocalCaskCatalog(t.TempDir(), nil)
 	if missing.Available || missing.UnavailableReason == "" {
 		t.Fatalf("expected unavailable with reason for missing dir, got %+v", missing)
 	}
@@ -105,7 +106,7 @@ func TestLoadCaskCatalogMissingOrMalformed(t *testing.T) {
 	badIndex := badPayload + ".index"
 	_ = os.WriteFile(badPayload, []byte("not-valid\n"), 0o644)
 	_ = os.WriteFile(badIndex, []byte(`{"version":99}`), 0o644)
-	bad := LoadCaskCatalogFromFiles(badPayload, badIndex)
+	bad := LoadCaskCatalogFromFiles(badPayload, badIndex, nil)
 	if bad.Available || bad.UnavailableReason == "" {
 		t.Fatalf("expected unavailable for unsupported index version, got %+v", bad)
 	}
@@ -142,11 +143,50 @@ func TestLoadLocalCaskCatalogPicksNewestPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cat := LoadLocalCaskCatalog(cacheDir)
+	cat := LoadLocalCaskCatalog(cacheDir, nil)
 	if !cat.Available {
 		t.Fatalf("expected available catalog, got %s", cat.UnavailableReason)
 	}
 	if cat.PayloadPath != newP {
 		t.Fatalf("picked %q, want newer payload %q", cat.PayloadPath, newP)
+	}
+}
+
+// assertFilteredMatchesFull checks that a catalog parsed for one bundle ID resolves that ID
+// exactly as the full catalog does, for every .app name its candidates install.
+func assertFilteredMatchesFull(t *testing.T, payload string, full CaskCatalog) {
+	t.Helper()
+	for bid, toks := range full.ByBundleID {
+		part := LoadCaskCatalogFromFiles(payload, payload+".index", []string{strings.ToUpper(bid)})
+		if part.Count != full.Count {
+			t.Fatalf("Count = %d with a filter, %d without", part.Count, full.Count)
+		}
+		paths := []string{""}
+		for _, tok := range toks {
+			for name := range full.Entries[tok].AppNames {
+				paths = append(paths, "/Applications/"+name)
+			}
+		}
+		for _, path := range paths {
+			app := appscan.AppBundle{BundleID: bid, Path: path}
+			wc, wa, wok := full.Resolve(app)
+			gc, ga, gok := part.Resolve(app)
+			if wc.Token != gc.Token || wok != gok || !slices.Equal(wa, ga) {
+				t.Errorf("Resolve(%s, %q): filtered %q %v %v, full %q %v %v", bid, path, gc.Token, ga, gok, wc.Token, wa, wok)
+			}
+		}
+	}
+}
+
+func TestFilteredCatalogResolvesLikeFull(t *testing.T) {
+	p := filepath.Join("..", "testdata", "cask_payload.jws.json.payload")
+	full := loadFixtureCatalog(t)
+	if full.Count != len(full.Entries) || len(full.ByBundleID) == 0 {
+		t.Fatalf("Count = %d, entries = %d, ids = %d", full.Count, len(full.Entries), len(full.ByBundleID))
+	}
+	assertFilteredMatchesFull(t, p, full)
+
+	if none := LoadCaskCatalogFromFiles(p, p+".index", []string{"", "org.example.absent"}); len(none.Entries) != 0 {
+		t.Errorf("parsed %d casks for IDs no cask mentions", len(none.Entries))
 	}
 }
